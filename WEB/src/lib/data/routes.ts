@@ -83,6 +83,7 @@ export const HUBS: Record<string, Hub> = {
 		href: '/features',
 		children: [
 			{ slug: 'issue-tracking', label: 'Issue Tracking', href: '/features/issue-tracking', description: 'Multiple assignees, sub-issues, relations, labels, comments and version history.' },
+			{ slug: 'assistant', label: 'Assistant', href: '/features/assistant', description: 'Chat on your own model with skills, custom tools, scheduled jobs, Telegram, voice dictation and approved pull request and release actions.' },
 			{ slug: 'cycles', label: 'Cycles', href: '/features/cycles', description: 'Date-bound work with a full issue list, burndown, velocity and optional carry-over.' },
 			{ slug: 'projects', label: 'Projects', href: '/features/projects', description: 'Cross-team issue grouping with list, board and Gantt layouts and progress tracking.' },
 			{ slug: 'github-integration', label: 'GitHub Integration', href: '/features/github-integration', description: 'Match issue IDs in branches, commits and pull requests; bot comments and status changes.' },
