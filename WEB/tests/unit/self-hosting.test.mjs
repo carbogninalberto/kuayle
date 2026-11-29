@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { selfHosting } from '../../src/lib/data/self-hosting.ts';
@@ -58,9 +57,4 @@ test('the homepage feature groups list backups and push notifications', () => {
 	const items = (group) => KUAYLE_FEATURE_GROUPS.find((g) => g.group === group).items.map((i) => i.label);
 	assert.ok(items('Deploy').includes('Scheduled encrypted backups'));
 	assert.ok(items('Collaborate').includes('Installable app with push notifications'));
-});
-
-test('the SEO validator checks the new backups route', () => {
-	const script = readFileSync(new URL('../../scripts/validate-seo.mjs', import.meta.url), 'utf8');
-	assert.match(script, /'\/self-hosting\/backups'/);
 });

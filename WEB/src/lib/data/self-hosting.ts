@@ -177,11 +177,12 @@ export const selfHosting: ContentRegistry = {
 			},
 			{
 				heading: 'Optional: Web Push',
-				body: 'Sysadmins can generate a VAPID key pair and enable Web Push in Settings → Push notifications, with no environment changes. To manage it through the environment instead, set all three variables; they take precedence and make the in-app configuration read-only.',
+				body: 'Sysadmins can generate a VAPID key pair and enable Web Push in Settings → Push notifications, with no environment changes. The app-managed key pair is stored encrypted with a key derived from JWT_SECRET, so keep JWT_SECRET with your recovery secrets: a restored database needs it to decrypt the pair. To manage the pair through the environment instead, set all three variables; they take precedence and make the in-app configuration read-only.',
 				list: [
-					'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY — generate a pair with docker compose run --rm --no-deps --entrypoint /app/server backend vapid-keys',
+					'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY — from selfhosting/, run umask 077 and then docker compose run --rm --no-deps --entrypoint /app/server backend vapid-keys >> .env to append a generated pair to your existing .env',
 					'VAPID_SUBJECT — operator contact such as mailto:admin@example.com or an HTTPS URL',
-					'Keep the private key with your other deployment secrets and share the pair across backend instances'
+					'Keep the private key with your other deployment secrets and share the pair across backend instances',
+					'Recreate the backend after changing the variables; clearing all three returns to the in-app settings'
 				],
 				links: [{ label: 'Push notifications and the installable app', href: '/features/real-time-sync' }]
 			},

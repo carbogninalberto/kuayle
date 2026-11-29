@@ -62,7 +62,7 @@
 				'PostgreSQL for application records and token hashes',
 				'Local volume or S3-compatible storage for uploads',
 				'AES-256-GCM for stored GitHub App credentials',
-				'Built-in scheduled backups (optionally passphrase-encrypted, with S3 upload) cover the database and uploads; back up Caddy state and keep copies off the host yourself'
+				'Built-in scheduled backups (optionally passphrase-encrypted, with S3 upload) cover the database and local uploads; back up S3 upload buckets with your provider’s tools, back up Caddy state, and keep copies off the host yourself'
 			]
 		},
 		{
