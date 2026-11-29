@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { features } from '../../src/lib/data/features.ts';
-import { KUAYLE_FEATURE_GROUPS } from '../../src/lib/data/kuayle-facts.ts';
+import { KUAYLE, KUAYLE_FEATURE_GROUPS } from '../../src/lib/data/kuayle-facts.ts';
 
 const repoFile = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
 const page = features['developer-platform'];
@@ -32,6 +32,11 @@ test('the install, connect and agent-skill commands are copied from the CLI docs
 	}
 	assert.ok(cliGuide.includes(snippet('Install the bundled skill').text));
 	assert.ok(readme.includes(snippet('Shell completions').text));
+	for (const line of snippet('Everyday commands').text.split('\n')) {
+		assert.ok(cliGuide.includes(line.replace(/\s+#.*$/, '')), `missing from docs/cli.md: ${line}`);
+	}
+	assert.ok(cliGuide.includes('kuayle self-update') && repoFile('CLI/crates/kuayle/src/cli.rs').includes('SelfUpdate'));
+	assert.equal(snippet('Check for updates').text, 'kuayle self-update');
 });
 
 test('the MCP snippets match docs/mcp.md and the settings page generator', () => {
@@ -100,4 +105,13 @@ test('every internal grid link points at an existing page', () => {
 			assert.ok(hubSource.includes(`href: '${href}'`), `${href} is not in the route registry`);
 		}
 	}
+});
+
+test('the API comparison fact agrees with the webhook events the page lists', () => {
+	const source = repoFile('BE/internal/service/webhook_events.go');
+	const sourceEvents = [...source.matchAll(/=\s*"((?:issue|comment)\.[a-z]+)"/g)].map((m) => m[1]);
+	assert.equal(KUAYLE.api.mark, 'yes');
+	assert.ok(!/issue events are not sent/i.test(KUAYLE.api.text));
+	for (const event of sourceEvents) assert.ok(KUAYLE.api.text.includes(event), `${event} missing from the api fact`);
+	assert.ok(/private teams/.test(KUAYLE.api.text) && /wiki/.test(KUAYLE.api.text));
 });

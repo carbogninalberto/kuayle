@@ -35,8 +35,8 @@ export const KUAYLE = {
 		text: 'Built-in remote MCP server at the instance /mcp endpoint (Streamable HTTP), authenticated with a scoped personal access token: Claude Code, Claude Desktop, Cursor and Codex read and update issues and wiki pages. No OAuth sign-in yet.'
 	},
 	api: {
-		mark: 'partial',
-		text: 'HTTP API with a published OpenAPI 3.1 reference and scoped, expiring personal access tokens. Webhooks can be registered and deliveries are HMAC-signed, but issue events are not sent to them yet.'
+		mark: 'yes',
+		text: 'HTTP API with a published OpenAPI 3.1 reference and scoped, expiring personal access tokens. Webhooks deliver seven issue and comment events (issue.created, issue.updated, issue.deleted, issue.triaged, comment.created, comment.updated, comment.deleted), HMAC-signed, stored and retried, with a delivery log. Projects, cycles and wiki pages send no events, and webhooks are off in workspaces that use private teams.'
 	},
 	importers: {
 		mark: 'no',
