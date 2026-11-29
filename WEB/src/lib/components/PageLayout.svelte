@@ -15,6 +15,7 @@
 		heading: string;
 		body: string;
 		list?: string[];
+		code?: { label: string; file?: string; text: string }[];
 		links?: { label: string; href: string }[];
 	}
 
@@ -95,6 +96,21 @@
 									</li>
 								{/each}
 							</ul>
+						{/if}
+						{#if section.code && section.code.length > 0}
+							<div class="mt-5 space-y-4">
+								{#each section.code as snippet}
+									<figure>
+										<figcaption class="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+											<span class="font-medium text-foreground">{snippet.label}</span>
+											{#if snippet.file}<code class="font-mono">{snippet.file}</code>{/if}
+										</figcaption>
+										<!-- Scrollable code must be reachable by keyboard. -->
+										<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+										<pre class="overflow-x-auto rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed" tabindex="0"><code>{snippet.text}</code></pre>
+									</figure>
+								{/each}
+							</div>
 						{/if}
 						{#if section.links && section.links.length > 0}
 							<ul class="mt-4 space-y-2 text-sm">

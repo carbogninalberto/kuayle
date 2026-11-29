@@ -117,7 +117,9 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 			{ label: 'Agent automations and workflows', href: '/features/dev-machines' },
 			{ label: 'GitHub App: branches, commits, PRs', href: '/features/github-integration' },
 			{ label: 'Status automation on PR events', href: '/features/github-integration' },
-			{ label: 'Signed webhooks' },
+			{ label: 'Signed webhooks', href: '/features/developer-platform' },
+			{ label: 'kuayle CLI for people and agents', href: '/features/developer-platform' },
+			{ label: 'MCP server for coding agents', href: '/features/developer-platform' },
 			{ label: 'Scoped personal access tokens', href: '/features/teams-and-access-control' }
 		]
 	},

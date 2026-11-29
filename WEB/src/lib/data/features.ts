@@ -520,5 +520,167 @@ export const features: ContentRegistry = {
 				]
 			}
 		]
+	},
+
+	'developer-platform': {
+		slug: 'developer-platform',
+		title: 'Developer Platform — CLI, MCP Server, API and Webhooks | Kuayle',
+		description:
+			'Work with a self-hosted Kuayle from the terminal and from coding agents: the kuayle CLI, a built-in MCP server for Claude Code, Cursor and Codex, the HTTP API and signed webhooks.',
+		heading: 'Developer Platform',
+		intro:
+			'Kuayle can be driven without the browser: an official command-line interface for people and coding agents, an MCP server built into every instance, a documented HTTP API with scoped personal access tokens, and signed webhooks for issue and comment events.',
+		sections: [
+			{
+				heading: 'The kuayle CLI',
+				body: 'kuayle is the official command-line interface and Rust SDK for Kuayle, built for people and coding agents. Issues are addressed by identifier (KUA-123), and teams, projects, labels and people by name. Output is a table on a terminal and JSON when piped.',
+				list: [
+					'Issues, comments, relations, labels, teams, projects, cycles, templates, views, assets, wiki and registry commands',
+					'JSON output with --format json, and JSON errors',
+					'Typed exit codes: 2 authentication, 3 not found, 4 invalid input, 5 forbidden, 6 rate limited, 7 network or server error',
+					'kuayle usage prints the whole command reference in under 1,000 tokens',
+					'Profiles bind an instance URL, workspace and credentials, so one machine can talk to several instances',
+					'Credentials live in your OS keychain, with a 0600 file fallback',
+					'Agent tasks and workflows are readable; starting or changing them stays in the web app'
+				],
+				code: [
+					{
+						label: 'Install on Linux and macOS',
+						text: 'curl -fsSL https://raw.githubusercontent.com/carbogninalberto/kuayle/main/CLI/install.sh | sh'
+					},
+					{
+						label: 'Install on Windows (PowerShell)',
+						text: 'irm https://raw.githubusercontent.com/carbogninalberto/kuayle/main/CLI/install.ps1 | iex'
+					},
+					{
+						label: 'Or build from source with cargo',
+						text: 'cargo install --git https://github.com/carbogninalberto/kuayle kuayle'
+					},
+					{
+						label: 'Everyday commands',
+						text: `kuayle usage                                   # every command, for people and agents
+kuayle issues list --team ENG --format json
+kuayle issues create --title "Fix login redirect" --team ENG --priority 2
+kuayle wiki list --team ENG
+kuayle registry feed --team ENG --limit 3`
+					}
+				]
+			},
+			{
+				heading: 'Safe installs, completions and self-update',
+				body: 'Both installers download only from the Kuayle repository’s cli-v* releases, check the archive against the release’s checksums.txt (SHA-256) and stop without installing on a missing entry or a mismatch. kuayle self-update does the same checks. Prebuilt targets are Linux x86_64 and arm64 (static, musl), macOS arm64 and Windows x86_64; elsewhere, build from source.',
+				list: [
+					'KUAYLE_VERSION=cli-vX.Y.Z pins a release; KUAYLE_INSTALL_DIR chooses the directory',
+					'Shell completions for bash, zsh and fish',
+					'Checksum-verified updates with kuayle self-update'
+				],
+				code: [
+					{ label: 'Shell completions', text: 'kuayle completion <bash|zsh|fish>' },
+					{ label: 'Check for updates or update the binary', text: 'kuayle self-update' }
+				]
+			},
+			{
+				heading: 'Sign in from the browser, without copying a token',
+				body: 'Open Settings → API Tokens → Connect CLI, choose the scopes, workspace and lifetime, then run the command it shows. The secret is in the URL fragment of the /cli/connect link, so a browser never sends it to the server; the CLI posts it directly and the server stores only its hash. Links expire after 15 minutes by default (up to 24 hours) and are single-use unless you allow more uses.',
+				list: [
+					'Pass the link on stdin or set KUAYLE_CONNECT_LINK to keep it out of shell history',
+					'--force replaces existing credentials; a failed setup restores the previous state and revokes the token it minted',
+					'What the CLI can do is the token’s scopes intersected with your workspace role, exactly as in the web app',
+					'Prefer a manual token? Create one in Settings → API Tokens; the Developer preset covers the CLI, and Read only is enough for reading',
+					'For CI and agents, set KUAYLE_URL and KUAYLE_WORKSPACE and log in with a token from the environment'
+				],
+				code: [
+					{
+						label: 'Connect with the link from Settings',
+						text: `kuayle auth connect 'https://kuayle.example.com/cli/connect#code=kuayle_cl_...'
+kuayle auth status`
+					},
+					{
+						label: 'Or log in with a personal access token',
+						text: 'kuayle auth login --url https://kuayle.example.com --workspace acme --token kuayle_pat_...'
+					}
+				]
+			},
+			{
+				heading: 'Teach your coding agent the CLI',
+				body: 'The repository bundles an agent skill, compatible with skills.sh, so Claude Code and other agents learn when and how to call kuayle. Without it, add a few lines to your agent’s context file.',
+				list: [
+					'The skill tells the agent to run kuayle usage, prefer --format json and branch on exit codes',
+					'Wiki edits send the page version and fail with WIKI_VERSION_CONFLICT instead of overwriting a colleague’s change',
+					'The skill tells agents never to print the access token'
+				],
+				code: [
+					{
+						label: 'Install the bundled skill',
+						text: 'npx skills add carbogninalberto/kuayle --skill kuayle'
+					}
+				],
+				links: [
+					{ label: 'Full CLI guide (docs/cli.md)', href: 'https://github.com/carbogninalberto/kuayle/blob/main/docs/cli.md' },
+					{ label: 'The skill (CLI/skills/kuayle/SKILL.md)', href: 'https://github.com/carbogninalberto/kuayle/blob/main/CLI/skills/kuayle/SKILL.md' }
+				]
+			},
+			{
+				heading: 'MCP server for coding agents',
+				body: 'Every Kuayle instance serves a Model Context Protocol server at /mcp, so Claude Code, Claude Desktop, Cursor, Codex and other MCP clients can read and update issues and wiki pages. Create a personal access token under Settings → API Tokens with only the scopes the agent needs, then open Settings → MCP server and copy the snippet for your client. Replace kuayle.example.com, acme and kuayle_pat_YOUR_TOKEN with your own instance, workspace slug and token.',
+				list: [
+					'Tools for workspaces, teams, statuses, projects, cycles, labels, members, issues, comments and wiki pages',
+					'Resources: kuayle://issue/{identifier} and kuayle://wiki/{team|project}/{scope_id}/{page_id}',
+					'Each call is dispatched to the HTTP API with the caller’s token: scopes, workspace role and private-team visibility all apply, and changes appear in history under the token’s user',
+					'Only personal access tokens are accepted; OAuth sign-in for MCP clients is not available yet',
+					'Streamable HTTP, stateless; requests are limited to 10 per second per client address',
+					'?workspace=<slug> selects the workspace; it can be left out when the token reaches a single workspace'
+				],
+				code: [
+					{
+						label: 'Claude Code',
+						text: `claude mcp add --transport http kuayle "https://kuayle.example.com/mcp?workspace=acme" \\
+  --header "Authorization: Bearer kuayle_pat_YOUR_TOKEN"`
+					},
+					{
+						label: 'Cursor',
+						file: '~/.cursor/mcp.json',
+						text: `{
+  "mcpServers": {
+    "kuayle": {
+      "url": "https://kuayle.example.com/mcp?workspace=acme",
+      "headers": {
+        "Authorization": "Bearer kuayle_pat_YOUR_TOKEN"
+      }
+    }
+  }
+}`
+					},
+					{
+						label: 'Codex (set the KUAYLE_TOKEN environment variable to your token)',
+						file: '~/.codex/config.toml',
+						text: `[mcp_servers.kuayle]
+url = "https://kuayle.example.com/mcp?workspace=acme"
+bearer_token_env_var = "KUAYLE_TOKEN"`
+					}
+				],
+				links: [{ label: 'MCP server guide (docs/mcp.md)', href: 'https://github.com/carbogninalberto/kuayle/blob/main/docs/mcp.md' }]
+			},
+			{
+				heading: 'HTTP API',
+				body: 'The same API the web app uses is available with scoped, expiring personal access tokens, and the reference is published as an OpenAPI 3.1 document.',
+				links: [{ label: 'API reference', href: '/api-reference' }]
+			},
+			{
+				heading: 'Webhooks',
+				body: 'Register a payload URL and a secret under Settings → Webhooks and choose the events you want. Kuayle sends an HTTP POST for each one. Payloads are signed with HMAC-SHA256 using your secret, in the X-Webhook-Signature header (sha256=…); X-Webhook-Event names the event and X-Webhook-Delivery identifies the delivery.',
+				list: [
+					'Seven events: issue.created, issue.updated, issue.deleted, issue.triaged, comment.created, comment.updated and comment.deleted',
+					'Delivered at least once and stored in the database, so they survive restarts; deduplicate on X-Webhook-Delivery and do not rely on order',
+					'Retries: a failed delivery is retried after 30 s, 2 min, 10 min, 30 min and 2 h, then given up',
+					'Pause on failure: a webhook that fails three times in a row is paused for five minutes, and its deliveries wait',
+					'Delivery log: the history icon next to a webhook lists recent deliveries with their state (pending, retrying, delivered or failed), event, time, attempts, last error and next attempt',
+					'Each webhook can be switched off without deleting it',
+					'Off for workspaces that have or had a private team; creating or enabling one there is refused',
+					'Projects, cycles and wiki pages send no events, and neither does restoring a deleted issue or comment'
+				],
+				links: [{ label: 'Webhook payloads and signature in the API reference', href: '/api-reference' }]
+			}
+		]
 	}
 };
