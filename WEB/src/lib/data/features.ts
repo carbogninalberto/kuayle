@@ -94,7 +94,7 @@ export const features: ContentRegistry = {
 				list: [
 					'Branch name in the form username/identifier-short-title',
 					'Copy branch name and move to In Progress in one action',
-					'Copy AI prompt: the issue’s title, labels, project and description, with signed links to description images, inside the team or workspace issue copy prompt'
+					'Copy AI prompt: the issue’s title, labels, project and description, with signed links to description images, wrapped in the team’s or workspace’s AI prompt template'
 				]
 			},
 			{
@@ -576,7 +576,7 @@ export const features: ContentRegistry = {
 			},
 			{
 				heading: 'Team pipelines',
-				body: 'A team pipeline runs one issue through ordered phases with a roster of agent roles that talk in a shared task room. Phases have owners and checks, an optional lead coordinates, and Kuayle reads the facts, publishes the writer’s work and guards the merge. Pipelines are on by default since v0.4.0; a sysadmin can turn them off with WORKFLOW_PIPELINES_ENABLED. Workspace owners and admins build them in Settings → Workflows.',
+				body: 'A team pipeline runs one issue through ordered phases with a roster of agent roles that talk in a shared task room. Phases have owners and checks, an optional lead coordinates, and Kuayle reads the facts, publishes the writer’s work and guards the merge. Pipelines are on by default; a sysadmin can turn them off with WORKFLOW_PIPELINES_ENABLED. Workspace owners and admins build them in Settings → Workflows.',
 				list: [
 					'Phases, each owned by a role, a person or Kuayle, with an optional prompt for the code-writing role',
 					'Roles: a roster of one to ten, one of which writes the code; on-call roles work only when another role addresses them',
