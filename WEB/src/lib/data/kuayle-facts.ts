@@ -5,7 +5,7 @@
  */
 import type { Mark } from './competitor-types.ts';
 
-export const KUAYLE_FACTS_SOURCE = 'SSO and SCIM were checked against Kuayle v0.2.46. Other Kuayle comparisons use v0.2.23.';
+export const KUAYLE_FACTS_SOURCE = 'SSO and SCIM were checked against Kuayle v0.2.46. The Jira importer and Git forge connections were checked against Kuayle v0.4.4. Other Kuayle comparisons use v0.2.23.';
 
 export interface KuayleFact {
 	mark: Mark;
@@ -39,12 +39,12 @@ export const KUAYLE = {
 		text: 'HTTP API with a published OpenAPI 3.1 reference and scoped, expiring personal access tokens. Webhooks can be registered and deliveries are HMAC-signed, but issue events are not sent to them yet.'
 	},
 	importers: {
-		mark: 'no',
-		text: 'No importer from other trackers. Kuayle-to-Kuayle workspace export and import (.kuayle.zip) is built in.'
+		mark: 'partial',
+		text: 'A built-in Jira importer for Jira Cloud and Server/Data Center, with JQL selection, a dry-run preview, mapping and a per-item error report; re-runs update instead of duplicating. No Linear, CSV or GitHub Issues importer. Kuayle-to-Kuayle workspace export and import (.kuayle.zip) is built in.'
 	},
 	gitForges: {
 		mark: 'partial',
-		text: 'GitHub App: branches, commits and pull requests link to issues, status automation on PR events, and PR comments. No GitLab, Bitbucket or Gitea yet.'
+		text: 'GitHub App, GitLab, Gitea and Forgejo: branches, commits and pull or merge requests link to issues, with status automation on PR events and issue-link comments. GitLab, Gitea and Forgejo connect by signed webhook. No Bitbucket yet, and agents publish and merge pull requests on GitHub only.'
 	},
 	data: {
 		mark: 'yes',
@@ -116,7 +116,10 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 			{ label: 'Delegate issues to coding agents', href: '/features/dev-machines' },
 			{ label: 'Agent automations and workflows', href: '/features/dev-machines' },
 			{ label: 'GitHub App: branches, commits, PRs', href: '/features/github-integration' },
+			{ label: 'GitHub bot with its own name, avatar and ability switches', href: '/features/github-integration' },
+			{ label: 'GitLab, Gitea and Forgejo linking', href: '/features/forge-integrations' },
 			{ label: 'Status automation on PR events', href: '/features/github-integration' },
+			{ label: 'Jira importer (Cloud and Server/Data Center)', href: '/features/jira-import' },
 			{ label: 'Signed webhooks' },
 			{ label: 'Scoped personal access tokens', href: '/features/teams-and-access-control' }
 		]

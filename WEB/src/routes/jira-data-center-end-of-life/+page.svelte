@@ -50,10 +50,19 @@
 
 	const alternatives = ['openproject', 'youtrack', 'gitlab', 'plane', 'itsaplan'].map(competitorBySlug);
 
+	const kuayleSteps = [
+		'Create a personal access token in Jira Data Center (Jira Cloud uses an account email and API token). The importer only reads Jira.',
+		'Deploy Kuayle with Docker Compose, create a workspace, invite the team, and set up the teams and statuses the Jira projects will land in.',
+		'As a workspace owner or admin, open Settings → Import and choose Jira Server / Data Center. Enter the base URL and token, and optionally a JQL filter to import one project or a date range first.',
+		'Run the dry-run preview. It writes nothing and reports issue, comment, attachment, link and sprint counts, plus the statuses, priorities, labels and users it found and the custom fields that will not carry over.',
+		'Map Jira projects to teams, statuses to team statuses, users to members and priorities to Kuayle priorities. Sprints become cycles; epics become projects or parent issues.',
+		'Start the import, then read the error report for skipped attachments or failed items. Run it again before cut-over to pick up changes: imported issues are updated or skipped, never duplicated.'
+	];
+
 	const checklist = [
 		'List the projects, workflows, custom fields and Marketplace apps you actually use today.',
 		'Decide whether data residency or contracts require the tracker to stay on your infrastructure.',
-		'Export a full CSV of work items, and an XML or database backup, before any migration.',
+		'Export a full CSV of work items, and an XML or database backup, before any migration. Keep Data Center untouched until the import is checked.',
 		'Pilot the target tool with one team for at least one cycle before moving everyone.',
 		'Keep Data Center read-only for history until the end of life date, then archive the backup.'
 	];
@@ -78,6 +87,10 @@
 		{
 			question: 'What is a self-hosted alternative to Jira Data Center?',
 			answer: 'Kuayle is a free, open source, self-hosted issue tracker under Apache 2.0. OpenProject, YouTrack Server, GitLab and Plane can also be self-hosted. Kuayle is narrower than Jira: it has no custom fields, Marketplace apps or service desk.'
+		},
+		{
+			question: 'Can I import Jira Data Center issues into Kuayle?',
+			answer: 'Yes. Kuayle has a built-in importer for Jira Server/Data Center and Jira Cloud: an admin connects the site with a token, limits the import with JQL if wanted, previews it, maps projects, statuses, users and priorities, and imports issues with comments, attachments, labels and sprints as cycles. It can be re-run without duplicating issues. Custom fields are not imported.'
 		},
 		{
 			question: 'Does the end of life affect Bitbucket or Bamboo Data Center?',
@@ -145,8 +158,18 @@
 			<h2 id="kuayle-heading" class="text-2xl font-semibold tracking-tight sm:text-3xl">Staying self-hosted with Kuayle</h2>
 			<p class="mt-4 leading-relaxed text-muted-foreground">
 				Kuayle is an Apache 2.0 issue tracker you run with Docker Compose, with no licence fee and no paid tier. It covers
-				issues with multiple assignees, cycles, projects with a Gantt view, private teams and GitHub automation. Every workspace includes OIDC or SAML single sign-on and SCIM provisioning.
-				Kuayle lacks custom fields, Marketplace apps, a service desk and a built-in Jira importer.
+				issues with multiple assignees, cycles, projects with a Gantt view, private teams and GitHub, GitLab, Gitea and Forgejo automation. Every workspace includes OIDC or SAML single sign-on and SCIM provisioning.
+				Kuayle lacks custom fields, Marketplace apps and a service desk. It does have a built-in importer for Jira Server/Data Center and
+				Jira Cloud. Jira is the only tracker it imports from: there is no Linear, CSV or GitHub Issues importer.
+			</p>
+			<h3 class="mt-8 text-lg font-semibold">Move Jira Data Center issues into Kuayle</h3>
+			<ol class="mt-4 list-decimal space-y-2 pl-5 text-muted-foreground">
+				{#each kuayleSteps as step}<li>{step}</li>{/each}
+			</ol>
+			<p class="mt-4 text-sm text-muted-foreground">
+				Jira custom fields are listed in the preview but not imported. A Data Center server on a private network needs the
+				operator to set <code>IMPORT_ALLOW_PRIVATE_NETWORK=true</code>.
+				<a href="/features/jira-import" class="text-brand-300 underline-offset-4 hover:underline">How the Jira importer works</a>.
 			</p>
 			<a href="/jira-alternative" class="mt-5 inline-flex items-center gap-1 text-sm font-medium text-brand-300">
 				Compare Kuayle and Jira in detail <ArrowRight class="size-4" aria-hidden="true" />

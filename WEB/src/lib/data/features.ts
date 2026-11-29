@@ -177,10 +177,10 @@ export const features: ContentRegistry = {
 		slug: 'github-integration',
 		title: 'GitHub Integration — Kuayle',
 		description:
-			'Connect repositories with a GitHub App, match issue identifiers in development activity, comment issue links on new pull requests, and configure status changes.',
+			'Connect repositories with a GitHub App, match issue identifiers in development activity, configure status changes, and set the bot’s name, abilities, reviews, merges and releases.',
 		heading: 'GitHub Integration',
 		intro:
-			'Kuayle connects each workspace to GitHub through an App. Repository events are matched to Kuayle issue identifiers and recorded in the issue activity feed.',
+			'Kuayle connects each workspace to GitHub through an App. Repository events are matched to Kuayle issue identifiers and recorded in the issue activity feed. The same linking and status rules also work for GitLab, Gitea and Forgejo.',
 		sections: [
 			{
 				heading: 'Auto-linking PRs, branches, and commits',
@@ -212,6 +212,60 @@ export const features: ContentRegistry = {
 				]
 			},
 			{
+				heading: 'A bot with its own name and picture',
+				body: 'Each workspace can give its GitHub bot a display name (up to 64 characters) and a profile picture, uploaded as PNG, JPEG, WebP or GIF up to 2 MB or linked from an https address. Kuayle starts its comments and pull-request descriptions with that name and picture. GitHub still shows the App’s own logo as the author; change that in the App’s settings on GitHub. An uploaded picture is served publicly so GitHub can display it.',
+				list: [
+					'Display name falls back to “Kuayle” when left empty',
+					'SVG pictures are rejected',
+					'Configured in the workspace’s GitHub settings'
+				]
+			},
+			{
+				heading: 'Switch each ability on or off',
+				body: 'Seven abilities can be turned on or off per workspace: link issues on pull requests, send CI and review feedback to tasks, post agent review findings, act on pull requests, merge pull requests, publish releases and review when mentioned. A turned-off ability is refused where the GitHub write happens, even when someone approves it in Kuayle. Everything is on by default except review on mention, which is opt-in.',
+				list: [
+					'Link issues, task feedback, review comments, pull-request actions, merges, releases and mention reviews',
+					'Enforced by the backend, not only hidden in the interface',
+					'Turning an ability off does not undo what the bot already did'
+				]
+			},
+			{
+				heading: 'Reviews on @mention',
+				body: 'With the ability on, someone with write access to the repository can mention the bot on a pull request that a Kuayle agent task opened and is awaiting review on, and ask for a review. The text after the mention becomes the review’s focus, and the findings are posted back on the pull request. The review runs with the permissions of the person who created the task, on the coding agent you choose for mentions or the task’s own. Mentions from bots, from commenters without write access and on pull requests with no waiting task are ignored.',
+				list: [
+					'Opt-in; off until an admin turns it on',
+					'Optional agent harness and model for mention reviews',
+					'A redelivered webhook converges on the same review'
+				]
+			},
+			{
+				heading: 'CI failure feedback and review-thread replies',
+				body: 'When a check fails on a task’s pull request, or a trusted reviewer requests changes, Kuayle starts a follow-up attempt on the task. With pull-request actions on, the bot can reply to and resolve review threads, bring a pull-request branch up to date and mark a pull request ready, after approval in Kuayle.',
+				list: [
+					'Failed checks and change requests become follow-up attempts',
+					'Only people who can push to the repository can trigger follow-up work',
+					'Thread replies, branch updates and ready-for-review follow an approval'
+				]
+			},
+			{
+				heading: 'Merge and release actions',
+				body: 'After you approve in Kuayle, the bot can merge a task’s pull request and publish a GitHub release. GitHub still enforces branch protection and required checks. Each repository can have its own merge method (squash, merge commit or rebase); without a choice, Kuayle uses the first method the repository allows, in that order.',
+				list: [
+					'Merge method set per linked repository in Dev Machines settings',
+					'Merges and releases each have their own ability switch',
+					'Agents publish and merge on GitHub only; GitLab, Gitea and Forgejo are linking and automation only'
+				]
+			},
+			{
+				heading: 'App setup checker',
+				body: 'The GitHub settings page checks the App against the webhook events and permissions Kuayle needs for CI results and review requests. It lists what is missing or still waiting to be accepted, links to the App’s permissions page and re-checks when you come back to the window.',
+				list: [
+					'Lists missing events and permissions',
+					'Shows permission upgrades waiting for acceptance on the installation',
+					'Check again button'
+				]
+			},
+			{
 				heading: 'Self-configuring GitHub App',
 				body: 'In self-hosted mode, workspace settings start GitHub’s App Manifest flow with the required permissions, callback and webhook URL. After GitHub returns the manifest code, Kuayle exchanges it for App credentials and stores them encrypted.',
 				list: [
@@ -227,6 +281,141 @@ export const features: ContentRegistry = {
 					'HMAC-SHA256 verification of webhook payloads',
 					'Workspace WebSocket notification after processing',
 					'Client refresh of affected issue data'
+				]
+			}
+		]
+	},
+
+	'forge-integrations': {
+		slug: 'forge-integrations',
+		title: 'GitLab, Gitea and Forgejo Integration — Kuayle',
+		description:
+			'Link GitLab, Gitea and Forgejo branches, commits and merge requests to Kuayle issues with signed webhooks, issue-link comments and the same status automation as GitHub.',
+		heading: 'GitLab, Gitea and Forgejo',
+		intro:
+			'Besides the GitHub App, Kuayle connects GitLab, Gitea and Forgejo. A workspace owner adds a connection, points the forge’s webhook at Kuayle, links repositories, and the forge’s activity is matched to issue identifiers.',
+		sections: [
+			{
+				heading: 'Signed webhook connections',
+				body: 'In Settings → Forge integrations, an owner chooses the provider and enters the forge’s base URL, a webhook secret and an optional access token. Kuayle shows the connection’s webhook URL to paste into the forge. The connection ID selects the secret, so a request with an unknown connection, a bad token or a bad signature is rejected before any payload field is trusted.',
+				list: [
+					'GitLab: secret token header; Gitea and Forgejo: HMAC-SHA256 signature of the body',
+					'Each delivery is processed once per connection; an identical redelivery is ignored',
+					'Repositories are linked by external ID and full name',
+					'Self-managed instances work; https is required unless the operator opts in to private networks'
+				]
+			},
+			{
+				heading: 'Merge request, branch and commit linking',
+				body: 'Include an identifier such as ENG-123 in a branch name, commit message or merge or pull request title or description. The same matching rules as GitHub apply: exactly one existing issue must be named, otherwise the item is stored without a link, and words that only look like identifiers, such as SHA-256, are not links.',
+				list: [
+					'GitLab: merge request and push events',
+					'Gitea and Forgejo: push, create and pull request events',
+					'GitLab has no branch-created event, so a push from an all-zero commit counts as a new branch',
+					'Linked activity appears on the issue'
+				]
+			},
+			{
+				heading: 'Issue-link comments',
+				body: 'With an access token set, Kuayle comments the linked Kuayle issue on a newly opened merge or pull request. The token needs api scope on GitLab or repository write access on Gitea and Forgejo. Without a token, linking and status automation still work; only the comment is skipped.',
+				list: [
+					'One comment on a newly opened merge or pull request',
+					'The token is optional and used only for that comment'
+				]
+			},
+			{
+				heading: 'The same status automation as GitHub',
+				body: 'Forge connections reuse the workspace’s GitHub automation rules: a created branch moves the issue to In Progress, an opened merge request to In Review and a merged one to Done, unless an admin changed or disabled a rule. Edit the rules once in the GitHub settings and they apply to every forge.',
+				list: [
+					'Branch created → In Progress',
+					'Merge request opened → In Review',
+					'Merge request merged → Done',
+					'The first connection adds the default rules only when they are missing'
+				],
+				links: [{ label: 'GitHub integration', href: '/features/github-integration' }]
+			},
+			{
+				heading: 'What it does not do yet',
+				body: 'Agents publish and merge pull requests on GitHub only; on GitLab, Gitea and Forgejo, Kuayle links and automates but does not open or merge requests. Bitbucket is not supported. Unknown or unlinked repositories and unsupported events are acknowledged and change nothing.',
+				list: [
+					'No agent publishing or merging on GitLab, Gitea or Forgejo',
+					'No Bitbucket',
+					'Forges on a private network need FORGE_ALLOW_PRIVATE_NETWORK=true'
+				]
+			}
+		]
+	},
+
+	'jira-import': {
+		slug: 'jira-import',
+		title: 'Jira Importer for Jira Cloud and Data Center — Kuayle',
+		description:
+			'Import Jira Cloud or Jira Server/Data Center issues into Kuayle with JQL selection, a dry-run preview, field mapping, sprints as cycles, attachments and an error report.',
+		heading: 'Jira importer',
+		intro:
+			'Kuayle includes a Jira importer for Jira Cloud and Jira Server/Data Center. A workspace owner or admin connects a site, previews what would be imported, maps Jira values to Kuayle teams, statuses, members and priorities, then runs the import. Jira is the only tracker with an importer today.',
+		sections: [
+			{
+				heading: 'Connect Jira Cloud or Server/Data Center',
+				body: 'In Settings → Import, choose Jira Cloud (site URL, account email and API token) or Jira Server / Data Center (base URL and a personal access token). Credentials are stored encrypted and used only by that import. Only workspace owners and admins can run imports.',
+				list: [
+					'Jira Cloud through the v3 REST API with an email and API token',
+					'Jira Server/Data Center through the v2 REST API with a personal access token',
+					'An optional JQL filter chooses which issues are imported; empty means all issues',
+					'A Jira site on a private network needs the operator to set IMPORT_ALLOW_PRIVATE_NETWORK=true'
+				]
+			},
+			{
+				heading: 'Dry-run preview',
+				body: 'Run a preview before anything is written. It reads the selection and reports counts of issues, sub-issues, comments, attachments, links and sprints, plus the Jira projects, statuses, priorities, labels and users it found. It also lists what no mapping can carry, such as custom fields and users whose email Jira hides.',
+				list: [
+					'Nothing is created in Kuayle during a preview',
+					'The import cannot start until a preview has completed',
+					'Unmapped custom fields are listed so you can decide before importing'
+				]
+			},
+			{
+				heading: 'What is mapped',
+				body: 'You choose where each Jira project goes and how Jira values translate. Jira users are matched to workspace members by email, or mapped by hand when Jira hides the email.',
+				list: [
+					'Projects to Kuayle teams, and statuses to each team’s statuses',
+					'Users to workspace members; unmatched authors are credited by name in the text',
+					'Priorities to Kuayle priorities',
+					'Labels and components to labels, created when missing',
+					'Sprints to cycles, matched by name, or ignored',
+					'Epics to projects or to parent issues; sub-tasks to sub-issues',
+					'Issue links to relations'
+				]
+			},
+			{
+				heading: 'Comments, attachments and history',
+				body: 'Descriptions and comments are converted to Kuayle’s editor format, and content that cannot be represented is listed in the preview. Comments keep their author when the Jira user is matched, and their original times. Attachments are downloaded into Kuayle storage and linked from the description. The Jira change history is added as a summary comment.',
+				list: [
+					'Attachments over the size limit or that fail to download are skipped and reported',
+					'Each issue links back to its Jira key',
+					'Imported issues keep their Jira creation and update times'
+				]
+			},
+			{
+				heading: 'Error report and re-runs',
+				body: 'When an import finishes, fails or is cancelled, the error report lists every skipped or failed item with its reason. An import can be run again against the same Jira site: issues already imported are updated when the Jira issue or your mapping changed and skipped when not, so nothing is duplicated. A re-run also picks up comments and attachments added since.',
+				list: [
+					'Per-item outcome and reason, with load more',
+					'Imports can be cancelled while running',
+					'Re-runs update in place using the Jira issue ID and site as the key'
+				]
+			},
+			{
+				heading: 'What is not included',
+				body: 'There is no Linear, CSV or GitHub Issues importer, and no importer for Asana, ClickUp, Trello or other trackers. Jira custom fields are listed in the preview but not imported. To move other work, use the HTTP API with a scoped personal access token.',
+				list: [
+					'Linear, CSV and GitHub Issues importers are not shipped',
+					'Jira custom fields, workflows and Marketplace app data are not imported'
+				],
+				links: [
+					{ label: 'Jira alternative', href: '/jira-alternative' },
+					{ label: 'Jira Data Center end of life', href: '/jira-data-center-end-of-life' },
+					{ label: 'API reference', href: '/api-reference' }
 				]
 			}
 		]
