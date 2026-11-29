@@ -46,9 +46,9 @@
 			heading: 'Known gaps',
 			body: 'These capabilities are not available in the current user interface. Their absence is documented so teams can evaluate Kuayle against present requirements rather than future assumptions.',
 			list: [
-				'Importers from other trackers (workspace transfer only moves data between Kuayle instances)',
+				'Importers other than Jira: Linear, CSV, GitHub Issues and others (workspace transfer only moves data between Kuayle instances)',
 				'LDAP authentication',
-				'GitLab and chat integrations',
+				'Bitbucket and chat integrations; agents publishing and merging on GitLab, Gitea and Forgejo',
 				'Email notifications (notifications are delivered in-app)',
 				'Restoring an earlier issue version (history is read-only)',
 				'Saved views, view-based public links, workspace export, AI expansion, outgoing webhooks, Dev Machines and live presence in workspaces that use private teams'

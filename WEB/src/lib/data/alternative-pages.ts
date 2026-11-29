@@ -107,7 +107,7 @@ export const alternativePages: AlternativePageContent[] = [
 			},
 			{
 				question: 'Can I import my Linear workspace into Kuayle?',
-				answer: 'Not with a built-in importer yet. Export from Linear to CSV or read it through its API, then create issues in Kuayle through its documented HTTP API with a scoped personal access token.'
+				answer: 'Not with a built-in importer yet: Kuayle’s only importer reads Jira, and there is no Linear, CSV or GitHub Issues importer. Export from Linear to CSV or read it through its API, then create issues in Kuayle through its documented HTTP API with a scoped personal access token.'
 			},
 			{
 				question: 'Does Kuayle have SSO and an MCP server like Linear?',
@@ -164,10 +164,24 @@ export const alternativePages: AlternativePageContent[] = [
 		costPlans: { entry: 'Standard', business: 'Premium' },
 		costNote:
 			'Atlassian publishes per-user prices for monthly billing only (Standard $8.48, Premium $15.56, checked 6 November 2026); the yearly figures here are those prices × 12. Annual plans are priced by user tier. Atlassian Guard, Marketplace apps and tax are extra. Kuayle has no licence fee.',
-		migration: SELF_HOSTED_MIGRATION(
-			'Jira',
-			'Export work items to CSV from the list view or search (attachments come out as URLs), or read them with the Jira REST API.'
-		),
+		migration: [
+			{
+				heading: 'Keep an export of Jira',
+				body: 'Export work items to CSV from the list view or search (attachments come out as URLs), or read them with the Jira REST API, and keep it as your archive. The importer reads Jira and does not change it.'
+			},
+			{
+				heading: 'Deploy Kuayle and recreate teams',
+				body: 'Run the Docker Compose stack on your server, then create a workspace, invite the team (users are matched to Jira users by email) and set up the teams and statuses the Jira projects will land in.'
+			},
+			{
+				heading: 'Connect and preview',
+				body: 'As an owner or admin, open Settings → Import issues and choose Jira Cloud (site URL, email and API token) or Jira Server / Data Center (base URL and personal access token). Add a JQL filter to import a subset, then run the dry-run preview to see counts, statuses, priorities, labels, users and fields that will not carry over.'
+			},
+			{
+				heading: 'Map and import',
+				body: 'Map Jira projects to teams, statuses to team statuses, users to members and priorities to Kuayle priorities; sprints become cycles. Start the import and read the error report for skipped attachments or failed items. Run it again later to pick up changes: issues already imported are updated or skipped, not duplicated.'
+			}
+		],
 		stayIf: [
 			'You depend on custom fields, complex workflows, Marketplace apps or Jira Service Management.',
 			'Moving to Jira Cloud is acceptable for your data and compliance rules.',
@@ -175,7 +189,8 @@ export const alternativePages: AlternativePageContent[] = [
 		],
 		switchIf: [
 			'You run Data Center and the tracker must stay on your own infrastructure after 2029.',
-			'Your team mainly needs issues, cycles, projects and GitHub linking, not a configurable platform.',
+			'Your team mainly needs issues, cycles, projects and GitHub, GitLab, Gitea or Forgejo linking, not a configurable platform.',
+			'You want to bring Jira issues, comments, attachments and sprints across with a built-in importer rather than a script.',
 			'Licence and per-user costs should drop to zero.',
 			'You want an Apache 2.0 codebase you can audit and change.'
 		],
@@ -195,7 +210,7 @@ export const alternativePages: AlternativePageContent[] = [
 			},
 			{
 				question: 'Can I migrate from Jira to Kuayle?',
-				answer: 'There is no built-in Jira importer yet. Export to CSV or read the Jira REST API, then create issues in Kuayle through its documented HTTP API with a scoped personal access token.'
+				answer: 'Yes. Kuayle has a built-in Jira importer for Jira Cloud and Jira Server/Data Center. An owner or admin connects the site, can limit the import with JQL, runs a dry-run preview, maps projects, statuses, users and priorities, and imports issues with comments, attachments, labels and sprints (as cycles). It can be re-run without duplicating issues, and an error report lists anything skipped. Jira custom fields are listed in the preview but not imported.'
 			},
 			{
 				question: 'Does Kuayle replace Jira Service Management?',
@@ -548,7 +563,7 @@ export const alternativePages: AlternativePageContent[] = [
 			'Compare Kuayle with GitLab issues and boards: a focused, free, self-hosted issue tracker versus a full DevOps platform with per-user Premium features.',
 		h1: 'A self-hosted GitLab issues alternative for focused teams',
 		intro:
-			'GitLab puts issues next to Git hosting and CI/CD, and many self-hosting teams already run it. Kuayle is a dedicated issue tracker under Apache 2.0, with cycles, projects and GitHub automation, and no per-user tier for planning features.',
+			'GitLab puts issues next to Git hosting and CI/CD, and many self-hosting teams already run it. Kuayle is a dedicated issue tracker under Apache 2.0, with cycles, projects and automation from GitHub, GitLab, Gitea and Forgejo, and no per-user tier for planning features.',
 		difference: 'GitLab is a full DevOps platform with planning features in Premium; Kuayle is a focused tracker with every feature free.',
 		whyLeave: [
 			{ heading: 'Planning features sit in Premium', body: 'Multiple group boards, assignee and iteration lists and WIP limits on boards need Premium or Ultimate.' },
@@ -579,13 +594,14 @@ export const alternativePages: AlternativePageContent[] = [
 		],
 		switchIf: [
 			'You want a dedicated, keyboard-first tracker rather than issues inside a DevOps platform.',
-			'Your code is on GitHub and you want pull requests to move issues.',
+			'Your code is on GitHub, GitLab, Gitea or Forgejo and you want pull and merge requests to move issues.',
 			'Cycles with burndown and velocity, private teams and multiple assignees should be free.'
 		],
 		others: ['jira', 'youtrack', 'openproject', 'plane', 'taiga', 'itsaplan'],
 		faq: [
 			{ question: 'Can GitLab be used just as an issue tracker?', answer: 'Yes, but it is a full DevOps platform, and several board and planning features need Premium. Kuayle is a dedicated tracker with no paid features.' },
-			{ question: 'Does Kuayle integrate with GitLab?', answer: 'Not yet. Kuayle integrates with GitHub through a GitHub App. GitLab, Bitbucket and Gitea are not supported today.' },
+			{ question: 'Does Kuayle integrate with GitLab?', answer: 'Yes. A workspace owner adds a GitLab connection under Settings → Forge integrations (gitlab.com or a self-managed URL), pastes its webhook URL and secret into the GitLab project or group, and links the repository. Branches, commits and merge requests that name an issue such as ENG-123 are linked to it, and the same status rules as GitHub move the issue: branch created to In Progress, merge request opened to In Review, merged to Done. With an access token, Kuayle also comments the issue link on new merge requests. Agents publish and merge pull requests on GitHub only, and Bitbucket is not supported.' },
+			{ question: 'Does Kuayle work with Gitea or Forgejo?', answer: 'Yes. Gitea and Forgejo connect the same way, through a signed webhook under Settings → Forge integrations: pushes, branch creation and pull requests that name an issue link to it and trigger the same status automation. Agents do not publish or merge pull requests on Gitea or Forgejo yet.' },
 			{ question: 'Is GitLab open source?', answer: 'GitLab’s core is MIT-licensed; Enterprise Edition code is under a separate licence.' },
 			{ question: 'Can I move GitLab issues to Kuayle?', answer: 'There is no GitLab importer. Export issues to CSV or read the GitLab API, then create issues through Kuayle’s documented HTTP API.' }
 		]
