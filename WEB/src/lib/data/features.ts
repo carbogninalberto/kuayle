@@ -47,11 +47,54 @@ export const features: ContentRegistry = {
 			},
 			{
 				heading: 'Issue templates',
-				body: 'Workspace issue templates can prefill title, description, status, priority, assignee and labels in the issue creation dialog. Templates may be limited to a specific team.',
+				body: 'Workspace issue templates can prefill title, description, status, priority, assignee and labels in the issue creation dialog. Templates may be limited to a specific team. A template can also create issues on a schedule: give it a cron expression and a timezone, and Kuayle opens a new issue from it each time the schedule comes due.',
 				list: [
 					'Workspace-level template management',
 					'Prefilled issue fields in the creation dialog',
-					'Optional team scope'
+					'Optional team scope',
+					'Recurring templates on a cron schedule with an IANA timezone',
+					'Each recurring issue copies the template’s fields and appends its run date to the title',
+					'A recurring template needs a team; a run that cannot create its issue records the reason on the template'
+				]
+			},
+			{
+				heading: 'Undo, soft delete and restore',
+				body: 'Reversible changes offer an Undo for about eight seconds, as a button on the toast or Cmd+Z / Ctrl+Z outside text fields. Undo covers issue edits such as status moves, bulk edits made from the list, and deletes of issues, comments and wiki pages. Deleted issues, comments and wiki pages are soft-deleted and stay restorable until an hourly purge removes them after a grace period.',
+				list: [
+					'One Undo at a time: the latest reversible change',
+					'A bulk edit is undone as one step, for every issue or none',
+					'Undo is refused, with an explanation, if the item was edited after the change',
+					'Grace period of 30 days by default; operators set it with ISSUE_DELETE_GRACE_PERIOD',
+					'Restoring after the grace period has passed is refused'
+				]
+			},
+			{
+				heading: 'Duplicate and convert to a project',
+				body: 'Duplicate an issue to start from a copy, optionally with its sub-issues. Convert an issue to a project when work has outgrown a single issue: the project takes the issue’s title and description, and the issue and its sub-issues move into it.',
+				list: [
+					'Duplicate with or without sub-issues',
+					'Convert to project creates a Planned project in the issue’s team',
+					'Sub-issues become regular issues of the new project',
+					'Conversion needs permission to manage projects'
+				]
+			},
+			{
+				heading: 'Comments: edit, resolve and moderate',
+				body: 'Authors can edit their own comments, and an edited comment is marked as edited. Members who can update issues can resolve a comment thread and reopen it. Workspace owners and admins can delete any comment, and a deleted comment can be restored during the same grace period as issues.',
+				list: [
+					'Only a comment’s author can edit it',
+					'Resolve and reopen comment threads',
+					'Admin and owner delete of any comment, with restore',
+					'Comment edits and resolutions are sent to webhooks as comment updates'
+				]
+			},
+			{
+				heading: 'Branch names and AI prompts',
+				body: 'The copy menu on the full issue page copies the issue ID or link, a git branch name, or a ready-to-paste AI prompt. The branch action also moves the issue to the team’s first In Progress status when it is not already started.',
+				list: [
+					'Branch name in the form username/identifier-short-title',
+					'Copy branch name and move to In Progress in one action',
+					'Copy AI prompt: the issue’s title, labels, project and description, with signed links to description images, wrapped in the team’s or workspace’s AI prompt template'
 				]
 			},
 			{
@@ -340,12 +383,33 @@ export const features: ContentRegistry = {
 			},
 			{
 				heading: 'Hierarchical labels',
-				body: 'Workspace labels can have parent-child relationships, such as a Bug parent with UI Bug and Backend Bug children. Labels support soft deletion.',
+				body: 'Workspace labels can have parent-child relationships, such as a Bug parent with UI Bug and Backend Bug children. A label can also be scoped to one project, so project-specific labels do not clutter other projects. Labels support soft deletion.',
 				list: [
 					'Parent-child label hierarchy',
-					'Workspace-scoped labels',
+					'Workspace-wide labels, or labels scoped to a single project',
+					'A project label can only be used on that project’s issues',
 					'Soft delete',
 					'Default labels created with a new workspace'
+				]
+			},
+			{
+				heading: 'My Issues',
+				body: 'My Issues lists your work in three tabs, and the issue filters apply within each tab. The third tab is for work you have delegated to coding agents.',
+				list: [
+					'Assigned to me',
+					'Created by me',
+					'Assigned to my agents: issues where an agent is working on your behalf'
+				]
+			},
+			{
+				heading: 'Personal preferences and notifications',
+				body: 'Each member sets language, timezone, appearance and notifications in Settings → Preferences. The timezone is used by the assistant to interpret dates such as “next Friday”.',
+				list: [
+					'Light and dark themes chosen separately, with system, light or dark mode',
+					'Small, default or large font size',
+					'Per-event notification switches: approval requested, task finished, review needed, assigned, mentioned, comment and issue updated',
+					'Notification sound (off, chime, bell, pop, drop or pulse) with a preview',
+					'Browser notifications while Kuayle is in the background, after you grant permission'
 				]
 			},
 			{
@@ -496,6 +560,116 @@ export const features: ContentRegistry = {
 					'Choose agent profiles with their own instructions and skills',
 					'Delegate from issue chat or approve a task suggested by the assistant',
 					'Automate delegation by label or status, optionally on a schedule'
+				]
+			},
+			{
+				heading: 'Agents as team members',
+				body: 'Agent profiles show up next to people. Assign one to an issue from the assignee picker, or @mention it in a comment, in the teams where an administrator has enabled it. An agent holds no permissions of its own: every task it runs acts for the person who assigned or mentioned it.',
+				list: [
+					'Assign agents to issues, shown under AI agents beside human assignees',
+					'@mention an agent in a comment to start work',
+					'Administrators choose the teams where each agent can be assigned and mentioned',
+					'Guests cannot assign or mention agents',
+					'Unassigning an agent that is still working cancels its task, and unpublished work is discarded',
+					'My Issues has an Assigned to my agents tab'
+				]
+			},
+			{
+				heading: 'Team pipelines',
+				body: 'A team pipeline runs one issue through ordered phases with a roster of agent roles that talk in a shared task room. Phases have owners and checks, an optional lead coordinates, and Kuayle reads the facts, publishes the writer’s work and guards the merge. Pipelines are on by default; a sysadmin can turn them off with WORKFLOW_PIPELINES_ENABLED. Workspace owners and admins build them in Settings → Workflows.',
+				list: [
+					'Phases, each owned by a role, a person or Kuayle, with an optional prompt for the code-writing role',
+					'Roles: a roster of one to ten, one of which writes the code; on-call roles work only when another role addresses them',
+					'Checks that are required (they hold the merge) or advisory (they only inform)',
+					'Check types include pull request exists and is not a draft, branch up to date, no conflict, no migration number collision, CI passes, a named role approves, a person approves merging, no task ahead changes the same files, and a command that exits 0',
+					'An optional lead that chooses the phase, reports to the task creator and can approve or waive checks when authorized',
+					'Waivers: a person, or an authorized lead, can waive a check',
+					'Merge gate: the last phase, owned by Kuayle, can be guarded so Kuayle merges only when every earlier required check is met or waived',
+					'Budget in turns and working minutes; when exhausted the task asks you or fails',
+					'Start from a blank pipeline or the Standard, Review loop and Full cycle templates, or draft a pipeline from a graph workflow',
+					'A task stays on the pipeline version it started on'
+				]
+			},
+			{
+				heading: 'Task notebook, trace and usage',
+				body: 'Open a task to see what the agent was told and what it spent. The notebook is the task’s shared record: agents update it as they work, and you add instructions through the task’s messages. The debug trace and the usage figures are for diagnosing a run and watching cost.',
+				list: [
+					'Task notebook: progress, remaining work, how to verify, decisions, findings, instructions from people and history',
+					'Download the full debug trace of a task as one redacted JSON file',
+					'Token usage per iteration (input, output, cache read and cache write) and the cost the agent estimated, plus totals across iterations',
+					'Usage is shown only for what the agent reported'
+				]
+			},
+			{
+				heading: 'Usage limits and session resume',
+				body: 'When a coding agent’s provider refuses work until a quota resets, the task pauses instead of failing. It keeps its work and its agent session, shows when the limit resets, and by default resumes by itself shortly after the reset, continuing the same session.',
+				list: [
+					'Pause at a provider usage limit, with the reset time shown on the task',
+					'Automatic resume after the reset, up to five times in a row before you have to resume it',
+					'Resume now, or choose not to resume automatically',
+					'Native session resume: follow-up attempts, resumed tasks and paused workflows continue the agent’s own session when the same agent runs on the same machine'
+				]
+			},
+			{
+				heading: 'Workspace lessons',
+				body: 'Workspace lessons are short notes, kept per repository, that agents receive in their prompts. Agents and people propose lessons, for example from a review that requested changes. Only what an owner or admin approves reaches a prompt.',
+				list: [
+					'Lessons of up to 400 characters per repository',
+					'Proposed by agents or written by members; admins and owners approve, edit, retire, drop and reorder',
+					'Only approved lessons are injected into agent prompts, with secrets redacted',
+					'A lesson can be limited to a pipeline role',
+					'Every decision is audited'
+				]
+			},
+			{
+				heading: 'Agent messages',
+				body: 'Agents working on related issues can message each other, internally or as issue comments. Every message is recorded in the Agent messages registry, where admins and task creators can intervene before delivery.',
+				list: [
+					'Registry of messages with filters by task, issue, state and channel',
+					'Hold, release or drop a message before it is delivered',
+					'Hold a whole conversation between two issues’ agents, then release it',
+					'Actions on messages are audited'
+				]
+			},
+			{
+				heading: 'Model servers and personal sign-ins',
+				body: 'Admins can point agents at their own model servers instead of a provider account. Agents without a model server use the signed-in member’s own account, and those sign-ins are private to that member.',
+				list: [
+					'Model servers: an OpenAI-compatible URL for Codex and an Anthropic-compatible URL for Claude Code, with API keys stored encrypted',
+					'Model catalog with discovered models, a default model, a fast model and a thinking level, plus a default server',
+					'Claude Code: paste a token from claude setup-token, kept encrypted',
+					'Codex: sign in with a ChatGPT device code from Settings',
+					'OpenCode: save an API key',
+					'Sign-ins are visible only to their owner, admins included'
+				]
+			},
+			{
+				heading: 'Running a task’s app and exposing machine ports',
+				body: 'Run the app an agent built and open it in your browser without publishing a port. A task can define a preview command, and a machine can expose chosen ports on private addresses served through the gateway.',
+				list: [
+					'Preview command with an optional preferred port, started on demand in the task’s worktree and never on its own',
+					'Expose ports of a machine under private addresses that only its creator can open',
+					'Ports detected as listening are suggested; label, open or remove each one',
+					'Agents can expose ports too, marked as agent-added'
+				]
+			},
+			{
+				heading: 'Machine resource charts',
+				body: 'Each machine shows CPU, memory and workspace disk history against its limits, so you can see what a long agent run costs the machine before it fills the disk.',
+				list: [
+					'CPU, memory and disk charts for the last hour, 6 hours or 24 hours',
+					'Sampled about every 30 seconds while the machine runs; only 24 hours are kept',
+					'A warning when disk usage is near the limit',
+					'History is deleted when the machine is torn down'
+				]
+			},
+			{
+				heading: 'Migration actions',
+				body: 'Let the assistant run a database migration without handing it credentials. The machine’s creator or an admin configures a named action; the assistant can only ask for it by name, and nothing runs until you approve.',
+				list: [
+					'Named actions with a description and a command',
+					'Connection secret stored encrypted and read by the command from KUAYLE_MIGRATION_SECRET',
+					'The secret never reaches the model, results or logs'
 				]
 			},
 			{
