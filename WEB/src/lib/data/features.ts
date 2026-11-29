@@ -103,7 +103,7 @@ export const features: ContentRegistry = {
 				list: [
 					'Private conversation folders: create, rename, and file chats in them',
 					'Tag a chat with a project you can see, or filter for chats with none',
-					'Search recents by text'
+					'Search recents by title'
 				]
 			},
 			{
@@ -132,13 +132,13 @@ export const features: ContentRegistry = {
 				list: [
 					'Brave Search or Tavily with an encrypted API key that is never shown again',
 					'Self-hosted SearXNG with no key, when the operator sets WEB_SEARCH_SEARXNG_URL',
-					'Optional parallel research sub-tasks (up to eight) on a cheaper model, off until an admin turns them on'
+					'Optional parallel research sub-tasks (up to eight) on a model you choose, such as a cheaper one, off until an admin turns them on'
 				],
 				links: [{ label: 'Self-hosting configuration', href: '/self-hosting/configuration' }]
 			},
 			{
 				heading: 'Scheduled jobs',
-				body: 'Ask the assistant for a reminder or a deferred turn. A job either posts your instructions as a reminder or continues the chat with them as a new turn, with the usual approvals. Fires, cancellations and expirations are delivered through your normal notifications, including linked Telegram.',
+				body: 'Ask the assistant for a reminder or a deferred turn. A job either posts your instructions as a reminder or continues the chat with them as a new turn, with the usual approvals. Fires, cancellations and expirations are announced in the chat, by web push and on linked Telegram.',
 				list: [
 					'Once, at a time or after a delay',
 					'Interval, repeating, at least a minute apart',
@@ -176,7 +176,7 @@ export const features: ContentRegistry = {
 					'faster-whisper base, small, medium or large-v3-turbo, or Vosk small English or Italian',
 					'Models are downloaded only from their publishers and verified against pinned digests',
 					'Recordings up to 5 minutes; one transcription at a time with a short queue',
-					'No published port: the service is reachable only from the API'
+					'In the self-hosted stack the service publishes no port and is reachable only from the API'
 				]
 			},
 			{
@@ -210,7 +210,7 @@ export const features: ContentRegistry = {
 					'Merge with the repository’s merge method; a branch behind its base is updated and the approval waits for the checks',
 					'List and read releases, and draft the next notes from merged pull requests in your own style skill',
 					'Publish a release (owners and admins) after a secret scan, with notes you can edit on the card, then follow its build',
-					'Ship in one approval: merge, wait for checks, publish the release and optionally upgrade'
+					'Ship in one approval (owners and admins): merge, wait for checks, publish the release and optionally upgrade; the upgrade step needs an instance administrator'
 				]
 			},
 			{
@@ -236,10 +236,10 @@ export const features: ContentRegistry = {
 				heading: 'Charts and widgets in chat',
 				body: 'In the web chat a finished reply can include a chart or a small interactive widget. Charts are drawn from a JSON spec, so no model text becomes HTML. HTML widgets run in an iframe sandboxed without same-origin access, under a content security policy that blocks network requests; this lowers the risk, but WebRTC blocking is not guaranteed in every browser.',
 				list: [
-					'Bar, line, area and pie charts, one to five series',
+					'Bar, line, area and pie charts, one to five series (a pie has exactly one)',
 					'Sandboxed HTML widgets, up to 64 KB, with inline scripts and styles only',
 					'A malformed or oversized block stays an ordinary code block',
-					'Web chat only: Telegram receives plain replies'
+					'Charts and widgets render in the web chat only'
 				]
 			},
 			{
