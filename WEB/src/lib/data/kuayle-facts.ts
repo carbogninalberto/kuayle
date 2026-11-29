@@ -36,7 +36,7 @@ export const KUAYLE = {
 	},
 	api: {
 		mark: 'yes',
-		text: 'HTTP API with a published OpenAPI 3.1 reference and scoped, expiring personal access tokens. Webhooks deliver seven issue and comment events (issue.created, issue.updated, issue.deleted, issue.triaged, comment.created, comment.updated, comment.deleted), HMAC-signed, stored and retried, with a delivery log. Projects, cycles and wiki pages send no events, and webhooks are off in workspaces that use private teams.'
+		text: 'HTTP API with a published OpenAPI 3.1 reference and scoped, expiring personal access tokens. Webhooks deliver seven issue and comment events (issue.created, issue.updated, issue.deleted, issue.triaged, comment.created, comment.updated, comment.deleted), HMAC-signed, stored and retried, with a delivery log. Projects, cycles and wiki pages send no events, and webhooks are off in workspaces that have or had a private team.'
 	},
 	importers: {
 		mark: 'no',

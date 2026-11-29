@@ -113,5 +113,5 @@ test('the API comparison fact agrees with the webhook events the page lists', ()
 	assert.equal(KUAYLE.api.mark, 'yes');
 	assert.ok(!/issue events are not sent/i.test(KUAYLE.api.text));
 	for (const event of sourceEvents) assert.ok(KUAYLE.api.text.includes(event), `${event} missing from the api fact`);
-	assert.ok(/private teams/.test(KUAYLE.api.text) && /wiki/.test(KUAYLE.api.text));
+	assert.ok(/have or had a private team/.test(KUAYLE.api.text) && /wiki/.test(KUAYLE.api.text));
 });
