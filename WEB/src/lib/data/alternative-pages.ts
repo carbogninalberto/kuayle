@@ -175,7 +175,7 @@ export const alternativePages: AlternativePageContent[] = [
 			},
 			{
 				heading: 'Connect and preview',
-				body: 'As an owner or admin, open Settings → Import issues and choose Jira Cloud (site URL, email and API token) or Jira Server / Data Center (base URL and personal access token). Add a JQL filter to import a subset, then run the dry-run preview to see counts, statuses, priorities, labels, users and fields that will not carry over.'
+				body: 'As an owner or admin, open Settings → Import and choose Jira Cloud (site URL, email and API token) or Jira Server / Data Center (base URL and personal access token). Add a JQL filter to import a subset, then run the dry-run preview to see counts, statuses, priorities, labels, users and fields that will not carry over.'
 			},
 			{
 				heading: 'Map and import',
@@ -691,7 +691,7 @@ export const alternativePages: AlternativePageContent[] = [
 		migration: SELF_HOSTED_MIGRATION('It’s a Plan', 'Read your projects and issues through its REST API; a full export is not documented.'),
 		stayIf: [
 			'You need importers from Linear, Plane or Trello.',
-			'Pull-request linking with GitLab, Gitea, Forgejo or Bitbucket matters to you.'
+			'Pull-request linking with Bitbucket, or agents that open and merge requests outside GitHub, matters to you.'
 		],
 		switchIf: [
 			'You want every feature in one edition, with no Pro key.',

@@ -357,7 +357,7 @@ export const features: ContentRegistry = {
 		sections: [
 			{
 				heading: 'Connect Jira Cloud or Server/Data Center',
-				body: 'In Settings → Import issues, choose Jira Cloud (site URL, account email and API token) or Jira Server / Data Center (base URL and a personal access token). Credentials are stored encrypted and used only by that import. Only workspace owners and admins can run imports.',
+				body: 'In Settings → Import, choose Jira Cloud (site URL, account email and API token) or Jira Server / Data Center (base URL and a personal access token). Credentials are stored encrypted and used only by that import. Only workspace owners and admins can run imports.',
 				list: [
 					'Jira Cloud through the v3 REST API with an email and API token',
 					'Jira Server/Data Center through the v2 REST API with a personal access token',

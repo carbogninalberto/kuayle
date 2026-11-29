@@ -135,16 +135,27 @@ test('Kuayle facts describe the shipped Jira importer and Git forge connections'
 	assert.match(KUAYLE.gitForges.text, /No Bitbucket/);
 });
 
-test('alternative page FAQs and migration steps agree with the Kuayle facts', async () => {
+test('every part of an alternative page agrees with the Kuayle facts', async () => {
 	const { alternativePages } = await import('../../src/lib/data/alternative-pages.ts');
-	const text = (page) => [...page.faq.map((item) => `${item.question} ${item.answer}`), ...(page.migration ?? []).map((step) => `${step.heading} ${step.body}`)].join('\n');
+	const text = (page) =>
+		[
+			page.intro,
+			page.difference,
+			...page.whyLeave.map((item) => `${item.heading} ${item.body}`),
+			...page.rows.map((row) => `${row.dimension} ${row.text}`),
+			...page.stayIf,
+			...page.switchIf,
+			...page.faq.map((item) => `${item.question} ${item.answer}`),
+			...(page.migration ?? []).map((step) => `${step.heading} ${step.body}`)
+		].join('\n');
 	for (const page of alternativePages) {
 		const content = text(page);
 		assert.doesNotMatch(content, /no built-in jira importer/i, `${page.competitor} denies the Jira importer`);
 		assert.doesNotMatch(content, /(gitlab|gitea|forgejo)[^.]*(not supported|not yet)/i, `${page.competitor} denies a shipped forge`);
+		assert.doesNotMatch([...page.stayIf, ...page.switchIf].join('\n'), /(pull|merge)[- ]request linking with[^.]*(gitlab|gitea|forgejo)/i, `${page.competitor} lists a shipped forge as a gap`);
 	}
 	const jira = alternativePages.find((page) => page.competitor === 'jira');
-	assert.match(text(jira), /Settings → Import issues/);
+	assert.match(text(jira), /Settings → Import/);
 	assert.match(text(jira), /JQL/);
 	assert.match(text(jira), /Server\/Data Center/);
 	const gitlab = alternativePages.find((page) => page.competitor === 'gitlab');

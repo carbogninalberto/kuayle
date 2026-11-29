@@ -53,7 +53,7 @@
 	const kuayleSteps = [
 		'Create a personal access token in Jira Data Center (Jira Cloud uses an account email and API token). The importer only reads Jira.',
 		'Deploy Kuayle with Docker Compose, create a workspace, invite the team, and set up the teams and statuses the Jira projects will land in.',
-		'As a workspace owner or admin, open Settings → Import issues and choose Jira Server / Data Center. Enter the base URL and token, and optionally a JQL filter to import one project or a date range first.',
+		'As a workspace owner or admin, open Settings → Import and choose Jira Server / Data Center. Enter the base URL and token, and optionally a JQL filter to import one project or a date range first.',
 		'Run the dry-run preview. It writes nothing and reports issue, comment, attachment, link and sprint counts, plus the statuses, priorities, labels and users it found and the custom fields that will not carry over.',
 		'Map Jira projects to teams, statuses to team statuses, users to members and priorities to Kuayle priorities. Sprints become cycles; epics become projects or parent issues.',
 		'Start the import, then read the error report for skipped attachments or failed items. Run it again before cut-over to pick up changes: imported issues are updated or skipped, never duplicated.'
