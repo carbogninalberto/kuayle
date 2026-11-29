@@ -89,7 +89,8 @@ export const HUBS: Record<string, Hub> = {
 			{ slug: 'real-time-sync', label: 'Real-Time Sync', href: '/features/real-time-sync', description: 'Workspace WebSocket events for issues, comments, cycles, views and GitHub activity.' },
 			{ slug: 'keyboard-shortcuts', label: 'Keyboard Shortcuts', href: '/features/keyboard-shortcuts', description: 'Global navigation, issue search, property controls, triage and inbox shortcuts.' },
 			{ slug: 'views-and-triage', label: 'Views & Triage', href: '/features/views-and-triage', description: 'Saved filters, triage inbox, hierarchical labels, and custom workflows.' },
-			{ slug: 'teams-and-access-control', label: 'Teams & Access Control', href: '/features/teams-and-access-control', description: 'Public and private teams, workspace roles, invite links and scoped API tokens.' },
+			{ slug: 'teams-and-access-control', label: 'Teams & Access Control', href: '/features/teams-and-access-control', description: 'Public and private teams, built-in and custom workspace roles, invite links and scoped API tokens.' },
+			{ slug: 'sso-and-scim', label: 'SSO, SCIM & Passkeys', href: '/features/sso-and-scim', description: 'OIDC and SAML 2.0 single sign-on, SCIM 2.0 provisioning and passkeys, configured per workspace.' },
 			{ slug: 'analytics-insights', label: 'Analytics & Insights', href: '/features/analytics-insights', description: 'Workspace and team overviews, burn-up trends, and configurable issue insights.' },
 			{ slug: 'dev-machines', label: 'Dev Machines', href: '/features/dev-machines', description: 'Opt-in multi-container coding environments with agent providers and issue worktrees.' }
 		]

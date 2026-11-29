@@ -356,24 +356,128 @@ export const features: ContentRegistry = {
 		]
 	},
 
+	'sso-and-scim': {
+		slug: 'sso-and-scim',
+		title: 'SSO, SCIM and Passkeys — Kuayle',
+		description:
+			'OIDC and SAML 2.0 single sign-on, SCIM 2.0 user and group provisioning and passkeys, configured per workspace and included free in every self-hosted Kuayle.',
+		heading: 'Authentication: SSO, SCIM and passkeys',
+		intro:
+			'Every Kuayle workspace includes OIDC and SAML 2.0 single sign-on, SCIM 2.0 provisioning for users and groups, and passkey sign-in. There is no paid tier or licence key. Single sign-on and SCIM are configured per workspace, so one instance can serve several workspaces with different identity providers.',
+		sections: [
+			{
+				heading: 'OIDC or SAML 2.0 for each workspace',
+				body: 'An owner or admin configures the provider in Settings → SSO and chooses OIDC or SAML 2.0. For OIDC, the page shows the exact redirect URI to register. For SAML, Kuayle publishes metadata for the workspace and imports the identity provider’s metadata from an uploaded XML file or an HTTPS URL. The OIDC client secret is encrypted at rest and never returned by the API.',
+				list: [
+					'OIDC authorization-code flow with PKCE S256, a random state and a nonce; the ID token’s signature, issuer, audience and expiry are verified',
+					'SAML 2.0 sign-in started by Kuayle, with signed assertions, a per-workspace entity ID and several signing certificates for key rollover',
+					'Allowed email domains; Google and Microsoft multi-tenant issuers require at least one',
+					'Provider notes for Keycloak, Microsoft Entra ID, Google and Okta in the single sign-on guide',
+					'Optional instance-level OIDC configuration through environment variables for one workspace'
+				]
+			},
+			{
+				heading: 'Just-in-time provisioning and account linking',
+				body: 'The first sign-in through a workspace’s identity provider can create the account. Kuayle needs a verified email from the provider, and its domain must be allowed. The new account joins the workspace as a Member or a Guest, whichever the workspace is set to. Apart from accounts created by SCIM, an existing account is never linked by email alone.',
+				list: [
+					'Verified email required; a missing email_verified claim counts as unverified',
+					'Default role for new accounts: Member or Guest',
+					'An existing account signs in with its password or passkey and links the identity, and only if it is already a workspace member',
+					'Returning identities stop working when the person leaves the workspace or the domain list no longer covers their email'
+				]
+			},
+			{
+				heading: 'Require SSO, with owner break-glass',
+				body: 'Turn on Require SSO and members and guests can reach the workspace only with a session minted by its identity provider. Owners keep password sign-in, so a misconfigured provider does not lock the workspace out. The owner exemption covers interactive sign-in only: personal access tokens and CLI links for a workspace that requires SSO must be created from that workspace’s SSO session.',
+				list: [
+					'Password and passkey sessions for members and guests are refused with SSO_REQUIRED',
+					'Owners keep password sign-in as the break-glass path',
+					'Turning Require SSO on stops older tokens for that workspace unless they were created through its SSO',
+					'People without a linked identity can still sign in with a password to link one'
+				]
+			},
+			{
+				heading: 'Scoped to one workspace',
+				body: 'An SSO session works only in the workspace whose identity provider created it. Identities are unique per workspace, issuer and subject, so a configuration in one workspace cannot sign anyone into another. Account-level actions are refused from an SSO session and need a password or passkey sign-in.',
+				list: [
+					'Separate SSO configuration, identities and Require SSO setting per workspace',
+					'Other workspaces answer 403 SSO_SESSION_SCOPED and are hidden from the workspace list',
+					'Passkey changes, profile edits, creating workspaces, accepting invites and starting updates are refused from an SSO session',
+					'Personal access tokens created from an SSO session must be limited to that workspace'
+				]
+			},
+			{
+				heading: 'SCIM 2.0 users and groups',
+				body: 'Point Okta or Microsoft Entra ID at the workspace’s SCIM base URL, /api/scim/v2/<workspace-slug>, with a bearer token. Users and Groups support create, read, replace, patch and delete, and the ServiceProviderConfig, ResourceTypes and Schemas discovery endpoints are available. Bulk operations are not supported. Provisioned users join as Members.',
+				list: [
+					'Deactivating a user removes workspace and team access, ends their sessions and revokes their personal access tokens and CLI links',
+					'Map a SCIM group to a Kuayle team and its members join the team, including private teams; unmapping removes only the memberships SCIM granted',
+					'Step-by-step Okta and Microsoft Entra ID guides in the self-hosting documentation',
+					'A SCIM-created account can bind its first identity-provider subject through SSO using its verified email'
+				]
+			},
+			{
+				heading: 'SCIM token management',
+				body: 'Each workspace has one SCIM token. Kuayle stores only its SHA-256 hash and shows the new token once, when it is rotated. Owners and admins read the token status, rotate or revoke the token and map groups to teams through the workspace API. Settings → SSO has no SCIM section yet; the self-hosting guide shows how to rotate the token from the browser console while signed in.',
+				list: [
+					'Rotate returns the new token once; update the identity provider immediately',
+					'Revoke keeps provisioned users, groups and team mappings',
+					'A token is rejected for any workspace other than its own'
+				]
+			},
+			{
+				heading: 'Passkeys (WebAuthn)',
+				body: 'People can add passkeys to their account and sign in with a fingerprint, face, screen lock or security key instead of a password. Passkeys need HTTPS and use the instance’s FRONTEND_URL as the relying party. An owner can keep a passkey next to a password as break-glass access.',
+				list: [
+					'User verification is required on every passkey sign-in',
+					'Up to 20 passkeys per account; adding one needs a recent sign-in',
+					'Rename a passkey, or remove it to end the sessions it created',
+					'Adding or removing passkeys needs a password or passkey session, not an SSO session'
+				]
+			},
+			{
+				heading: 'Workspace basics for owners',
+				body: 'Two general workspace settings sit next to access control. Owners choose the minimum role allowed to create shared links and give the workspace a logo.',
+				list: [
+					'Shared link minimum role: Owner, Admin or Member; the default is Admin and only an owner can change it',
+					'Workspace logo: upload a PNG, JPEG, WebP or GIF up to 2 MB, or enter an image URL'
+				],
+				links: [{ label: 'Roles, custom roles and private teams', href: '/features/teams-and-access-control' }]
+			}
+		]
+	},
+
 	'teams-and-access-control': {
 		slug: 'teams-and-access-control',
 		title: 'Teams & Access Control — Kuayle',
 		description:
-			'Multiple teams per workspace, private teams, owner/admin/member/guest roles, invite links, scoped personal access tokens and read-only public links.',
+			'Multiple teams per workspace, private teams, four built-in roles plus custom roles with permission codes and per-team overrides, invite links, scoped tokens and read-only public links.',
 		heading: 'Teams & Access Control',
 		intro:
-			'Kuayle applies four predefined roles at workspace level, then organizes members and issues into public or private teams. Invite links control who joins, personal access tokens cover API access, and public links provide separate read-only access to selected issue sets.',
+			'Kuayle gives every workspace four built-in roles and lets owners define custom roles with their own permission codes and per-team overrides. Members and issues are organized into public or private teams. Invite links control who joins, personal access tokens cover API access, and public links provide separate read-only access to selected issue sets. Single sign-on and SCIM have their own page.',
 		sections: [
 			{
-				heading: 'Workspace roles',
-				body: 'Every workspace member is an Owner, Admin, Member or Guest. Owners control workspace settings. Admins manage teams, members and shared resources. Members create and update work. Guests receive read-only issue access.',
+				heading: 'Built-in workspace roles',
+				body: 'Every workspace starts with four built-in roles: Owner, Admin, Member and Guest. Owners control workspace settings. Admins manage teams, members and shared resources. Members create and update work. Guests receive read-only issue access. Built-in roles cannot be edited or deleted.',
 				list: [
 					'Owner — full workspace control',
 					'Admin — manage teams, members and workspace resources',
 					'Member — create, edit, and triage issues',
 					'Guest — read-only access, without create, edit or delete actions'
 				]
+			},
+			{
+				heading: 'Custom roles, presets and team overrides',
+				body: 'Owners can define custom roles in Settings → Members. A role has a name, a description and a set of permission codes, such as issue:create, project:manage or workspace:transfer. When creating one, start from a built-in role as a preset or choose the codes yourself. An owner can also give a member a different role inside one team. Permissions are read on every request, so a change applies without signing in again.',
+				list: [
+					'Permission codes grouped by area, or a preset copied from the Owner, Admin, Member or Guest role',
+					'Per-team overrides: a person can hold one role in the workspace and another in a team',
+					'Member and team assignment counts per role; a role that is still assigned cannot be deleted',
+					'Assigning a role is limited to grants the assigner already holds, in the workspace and in every team override',
+					'Invite links offer Member and Guest; give a custom role after the person joins or in a direct invitation',
+					'In older features without a matching permission code, custom roles and team overrides get guest-level access; SSO, SCIM and import settings still need a built-in Admin or Owner'
+				],
+				links: [{ label: 'Single sign-on, SCIM and passkeys', href: '/features/sso-and-scim' }]
 			},
 			{
 				heading: 'Private teams',

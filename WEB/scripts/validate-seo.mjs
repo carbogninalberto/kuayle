@@ -18,6 +18,7 @@ const ROUTES = [
 	'/features/keyboard-shortcuts',
 	'/features/views-and-triage',
 	'/features/teams-and-access-control',
+	'/features/sso-and-scim',
 	'/features/analytics-insights',
 	'/features/dev-machines',
 	'/self-hosting',
