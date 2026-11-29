@@ -520,5 +520,93 @@ export const features: ContentRegistry = {
 				]
 			}
 		]
+	},
+
+	wiki: {
+		slug: 'wiki',
+		title: 'Wiki — Kuayle',
+		description:
+			'Self-hosted team and project wikis next to your issues: a folder tree, autosave, version history with restore, read-only publishing, backlinks, a daily registry and AI help.',
+		heading: 'Wiki',
+		intro:
+			'Every team and every project in Kuayle has its own wiki, so specs, runbooks and meeting notes live next to the issues they explain. Pages are written in the same rich-text editor as issue descriptions, and the assistant, the MCP server and the CLI can read and edit them too.',
+		sections: [
+			{
+				heading: 'Team and project wikis in a folder tree',
+				body: 'Organize pages in a tree up to six levels deep. Folders group pages, and you can add a page inside another one, rename, move up or down, or move a page to another parent or the top level. A side panel shows the page outline from its headings and the files it contains. Deleting a folder moves its pages up a level.',
+				list: [
+					'One wiki per team and one per project',
+					'Rich-text editor with slash-command blocks, headings and file uploads',
+					'Deleted pages can be restored for the same grace period as deleted issues',
+					'Read access follows the team: private team wikis stay invisible to non-members, and guests can read but not write'
+				]
+			},
+			{
+				heading: 'Autosave and live viewers',
+				body: 'Edits are saved automatically two seconds after you stop typing, and leaving the page saves immediately. Each save carries the page version, so a page someone else changed is never overwritten: Kuayle stops, keeps your text and offers to load the latest version. Avatars show who else is viewing the page.',
+				list: [
+					'Unsaved, Saved and Not saved states in the page header',
+					'Version-conflict warning instead of a silent overwrite',
+					'Viewer avatars for people on the same page'
+				]
+			},
+			{
+				heading: 'Version history with diffs and restore',
+				body: 'Title and content changes are recorded with who made them. Open the history to read each change as a git-style diff or as before and after panes, then restore the title or content to the value from before or after a change. A restore is saved as a new change, so the text you replaced stays in the history.',
+				list: [
+					'History for every page, oldest to newest',
+					'Diff or before/after view',
+					'Restore from the history dialog'
+				]
+			},
+			{
+				heading: 'Publish a page read-only',
+				body: 'Each page can be off, internal or public. Internal opens a clean reader for members who can already see the wiki. Public creates a link anyone can read without signing in. Optionally include the pages inside it, replace the link when it leaks, or turn publishing off to make the old link stop working at once.',
+				list: [
+					'Off, internal or public per page, with optional child pages',
+					'Replace a public link: the old one stops working immediately',
+					'Public links need a workspace role that is allowed to share publicly',
+					'Pages of private teams cannot be made public',
+					'A public page shows mentioned wiki pages by title; pages of private teams are never named'
+				]
+			},
+			{
+				heading: 'References and backlinks',
+				body: 'Attach wiki pages to an issue from a team or project, search every wiki you can see, or drag a page from the tree onto the issue. Type @ in an issue description or a comment to mention a wiki page as a chip. Each page lists the issues and pages that reference it, so you can see where a decision is used.',
+				list: [
+					'Wiki pages section on every issue',
+					'@ mention chips in issues, comments and other pages',
+					'"Referenced in" backlinks on each page',
+					'People without access see a restricted-page chip instead of the title'
+				],
+				links: [{ label: 'Issue tracking', href: '/features/issue-tracking' }]
+			},
+			{
+				heading: 'Daily registry and AI overviews',
+				body: 'Turn on the registry for a wiki to get a dated log of work. Agents and the assistant add entries as work happens, and a published pull request from an agent task is logged automatically. When an admin has set up AI, generate an overview of a period on demand (today, the last 7 days, or up to 31 days) or have one written daily or weekly on a schedule.',
+				list: [
+					'Off by default, enabled per team or project wiki',
+					'Entries from agent tasks, the assistant, the CLI and the API',
+					'AI overviews on demand or on a daily or weekly schedule, kept as past overviews',
+					'Overviews use the AI model configured in Settings → AI'
+				],
+				links: [{ label: 'Dev Machines and agent tasks', href: '/features/dev-machines' }]
+			},
+			{
+				heading: 'AI rework and ask in chat',
+				body: 'Select text in a page and rework it with the workspace AI, the same way as an issue description. Or open the page in the assistant chat, with the page and any selected text added as context, then ask a question or request an edit. The assistant reads and edits the page with your permissions.'
+			},
+			{
+				heading: 'Assistant, MCP and CLI',
+				body: 'The built-in assistant can list, read, create, update and move pages, read their history and set internal publishing. Deleting a page, restoring a version, making a page public, replacing or removing a public link, and turning the registry off wait for your approval. External tools use a personal access token: the MCP server searches, reads, creates and updates pages with the wiki:read and wiki:write scopes, and the CLI covers listing, the tree, reading, writing, moving, history, restore and the registry.',
+				list: [
+					'Assistant tools with approval cards for destructive and public changes',
+					'MCP search_wiki_pages, get_wiki_page, create_wiki_page and update_wiki_page',
+					'Updates need the page version and fail on a conflict instead of overwriting',
+					'CLI wiki and registry commands; page content may be Markdown or HTML'
+				],
+				links: [{ label: 'API reference', href: '/api-reference' }]
+			}
+		]
 	}
 };
