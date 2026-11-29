@@ -28,7 +28,7 @@
 		},
 		{
 			heading: `Available in ${release.version}`,
-			body: 'The current release includes the issue workflow, workspace roles, public and private teams, custom statuses, comments, sub-issues, relations, labels, issue version history, cycles, projects, saved views, analytics, notifications, public sharing, webhooks, personal access tokens, invite links, workspace transfer and GitHub integration.',
+			body: 'The current release includes the issue workflow, workspace roles, public and private teams, custom statuses, comments, sub-issues, relations, labels, issue version history, cycles, projects, saved views, analytics, wikis, notifications, public sharing, webhooks, personal access tokens, invite links, workspace transfer and GitHub integration.',
 			list: [
 				'Workspace single sign-on with OIDC or SAML 2.0, plus SCIM 2.0 user and group provisioning',
 				'Private teams with membership-based access (v0.1.19)',
@@ -37,6 +37,7 @@
 				'GitHub pull-request comments linking the matching issue (v0.1.24)',
 				'Workspace export/import, invite links and personal access tokens (v0.1.17)',
 				'Cycle burndown and velocity charts, project Gantt view and workspace insights',
+				'Team and project wikis with a folder tree, version history, read-only publishing, backlinks and a daily registry',
 				'Workspace assistant on your own model, delegating issues to coding agents on Dev Machines',
 				'Agent automations, editable agent workflows, and agent profiles with skills',
 				'Interface in English, Italian, Simplified and Traditional Chinese'
