@@ -40,7 +40,7 @@ func (s *DevMachineService) EnvironmentStatus(ctx context.Context, workspaceID, 
 	if err != nil {
 		return nil, err
 	}
-	status := &dto.EnvironmentStatus{PackageIndex: dto.PackageIndexStatus{State: domain.PackageIndexUnknown, SudoAvailable: machine.SudoEnabled || machine.AgentTerminal}}
+	status := &dto.EnvironmentStatus{PackageIndex: dto.PackageIndexStatus{State: domain.PackageIndexUnknown, SudoAvailable: machine.SudoEnabled}}
 	if machine.Status != domain.DevMachineStatusRunning {
 		return status, nil
 	}
@@ -86,7 +86,7 @@ func (s *DevMachineService) RefreshPackageIndex(ctx context.Context, workspaceID
 	if err != nil {
 		return nil, err
 	}
-	if !machine.SudoEnabled && !machine.AgentTerminal {
+	if !machine.SudoEnabled {
 		return nil, ErrSudoDisabled
 	}
 	if machine.Status != domain.DevMachineStatusRunning {

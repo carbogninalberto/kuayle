@@ -1457,9 +1457,9 @@ func (s *DevMachineService) createAgentRun(ctx context.Context, workspaceID, mac
 		NativeSessionID: nativeSession, ProfileFiles: profileFiles,
 		NotebookRequired: req.NotebookRequired, WorktreeReadOnly: req.WorktreeReadOnly,
 	}
-	run.Execution = "machine"
-	if registered.IsCustom {
-		run.Execution = "container"
+	run.Execution = "container"
+	if req.Mode == "autonomous" && !registered.IsCustom && policy.AllowSudo && machine.SudoEnabled && machine.AgentTerminal {
+		run.Execution = "machine"
 	}
 	run.AllowedSecrets, _ = json.Marshal(req.AllowedSecrets)
 	if req.Session != nil && req.Mode == "autonomous" {

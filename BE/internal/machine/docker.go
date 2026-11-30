@@ -1665,7 +1665,7 @@ func (r *DockerRuntime) ensureService(ctx context.Context, machine *domain.DevMa
 func containerSharePercent(machine *domain.DevMachine, serviceType string, docker bool) int64 {
 	switch serviceType {
 	case "terminal":
-		if machine.AgentTerminal {
+		if machine.AgentTerminal && machine.SudoEnabled {
 			if docker {
 				return 55
 			}
@@ -1766,10 +1766,8 @@ func (r *DockerRuntime) secureHostConfig(machine *domain.DevMachine, serviceType
 		memory = 128 * 1024 * 1024
 	}
 	pids := int64(machine.PidsLimit) * fraction / 100
-	if serviceType == "agent" {
+	if serviceType == "agent" || (serviceType == "terminal" && machine.AgentTerminal) {
 		pids = min(int64(machine.PidsLimit), max(pids, agentMinimumPids))
-	} else if serviceType == "terminal" && machine.AgentTerminal {
-		pids = max(pids, agentMinimumPids)
 	} else if serviceType == "terminal" {
 		pids = max(pids, buildMinimumPids)
 	} else if pids < 32 {
@@ -1818,7 +1816,7 @@ func (r *DockerRuntime) secureHostConfig(machine *domain.DevMachine, serviceType
 		},
 		ShmSize: 64 * 1024 * 1024,
 	}
-	if serviceType == "agent" || ((machine.SudoEnabled || machine.AgentTerminal) && serviceType == "terminal") {
+	if serviceType == "agent" || (machine.SudoEnabled && serviceType == "terminal") {
 		// Agent-class containers (attempts, checks, previews, tools and
 		// commands) always, and the developer container when the workspace
 		// allows sudo: the image's passwordless sudoers rule takes effect once

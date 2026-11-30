@@ -16,8 +16,8 @@ yourself. Language dependencies (`npm ci`, `pip install` in a virtual
 environment, `go mod download`) live in the workspace and stay for later
 attempts. System packages need root, which you have:
 `sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential`.
-They last only for this attempt's container, so the next attempt installs
-them again; name any you needed in the pull request's notes.
+System packages last until the terminal or per-run container is recreated.
+Name any you needed in the pull request's notes.
 
 # Describe the pull request
 

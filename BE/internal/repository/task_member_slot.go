@@ -41,6 +41,10 @@ func memberSlot(ctx context.Context, tx *sqlx.Tx, root domain.AgentTask, role st
 		}
 		self = task.ID
 	}
+	// The first member can place a pipeline before the writer has a machine.
+	if root.MachineID == nil {
+		return uuid.Nil, nil
+	}
 	var slot struct {
 		ID    uuid.UUID `db:"id"`
 		Tasks int       `db:"tasks"`
@@ -78,6 +82,34 @@ func memberSlot(ctx context.Context, tx *sqlx.Tx, root domain.AgentTask, role st
 		return uuid.Nil, ErrNoTaskSlot
 	}
 	return slot.ID, nil
+}
+
+// A member and its root share a conversation. Placement and provisioning
+// both hold its lock when they decide which machine the pipeline will use.
+type memberPlacementRoot struct {
+	domain.AgentTask
+	Role         string `db:"member_role"`
+	Read         int64  `db:"member_read"`
+	MachineOwned bool   `db:"machine_owned"`
+}
+
+func loadMemberPlacementRoot(ctx context.Context, tx *sqlx.Tx, taskID, workspaceID, creatorID uuid.UUID) (*memberPlacementRoot, error) {
+	var root memberPlacementRoot
+	err := tx.GetContext(ctx, &root, `SELECT root.*, member.role AS member_role, member.last_read_seq AS member_read,
+ m.id IS NOT NULL AS machine_owned
+ FROM task_members member JOIN agent_tasks root ON root.id=member.task_id AND root.workspace_id=member.workspace_id
+ LEFT JOIN dev_machines m ON m.id=root.machine_id AND m.workspace_id=root.workspace_id AND m.created_by_user_id=root.creator_id AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
+ WHERE member.member_task_id=$1 AND member.workspace_id=$2 FOR UPDATE OF root`, taskID, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if root.CreatorID != creatorID {
+		return nil, ErrAgentTaskUnauthorized
+	}
+	return &root, nil
 }
 
 // oldestUnreadSQL is when the oldest post of a role's inbox after its room

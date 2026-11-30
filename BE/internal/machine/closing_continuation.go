@@ -407,9 +407,15 @@ func (m *Manager) askToClose(ctx context.Context, attempt closingAttempt, asks [
 		cancel()
 		return false, closingReply{}, errManagerShutdown
 	}
-	if errors.Is(runErr, ErrAgentContainerGone) {
+	if errors.Is(runErr, errRetryMachineLaunch) {
 		cancel()
 		return false, closingReply{}, runErr
+	}
+	if errors.Is(runErr, ErrAgentContainerGone) {
+		cancel()
+		// The main phase has already finished. A missing closing receipt
+		// leaves its asks unanswered and its main result intact.
+		return false, closingReply{}, nil
 	}
 	finishErr := buffer.Finish()
 	reply.usage = agent.ParseUsage(run.ProviderID, buffer.ResultText("stdout"))

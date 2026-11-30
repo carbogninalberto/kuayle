@@ -67,7 +67,7 @@ func TestAttemptsReceiveLiveMessagesQueuedWhileNoAttemptRan(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, run.Prompt, "From the task's owner")
 	require.Contains(t, run.Prompt, "Also add tests")
-	require.Contains(t, run.Prompt, domain.MachineLiveInbox(run.ID), "every implementing attempt learns about the live channel")
+	require.Contains(t, run.Prompt, "${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox}", "every implementing attempt learns about the live channel")
 	require.Equal(t, []uuid.UUID{task.ID}, live.tasks)
 
 	review := task

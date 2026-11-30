@@ -54,7 +54,16 @@ def stop():
 
 
 def run(argv, lock):
-    if not read("exec") or (phase / "stopped").exists() or (phase / "group").exists():
+    if (phase / "stopped").exists() or (phase / "group").exists():
+        return
+    token = os.environ.pop("KUAYLE_LAUNCH_TOKEN", "")
+    if token:
+        pending = read("pending").split()
+        if read("exec") or len(pending) != 2 or pending[1] != token:
+            return
+        # From this point on no lease can replace or repeat this exec.
+        atomic("exec", pending[0])
+    elif not read("exec"):
         return
     # setsid in argv makes the harness the session and group leader.
     with (phase / "stdout").open("xb") as out, (phase / "stderr").open("xb") as err:
@@ -107,7 +116,8 @@ if __name__ == "__main__":
     action, directory, *args = sys.argv[1:]
     phase = Path(directory)
     if action == "lookup":
-        print(read("exec"), end="")
+        pending = read("pending").split()
+        print(read("exec") or ("pending " + pending[0] if pending else ""), end="")
     elif action == "status":
         code = read("exit")
         if code:
@@ -120,11 +130,18 @@ if __name__ == "__main__":
         with (phase / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if action == "claim":
-                if not read("exec"):
+                claimed = read("exec")
+                pending = read("pending").split()
+                current = pending[0] if pending else ""
+                if not claimed and (not current or (len(args) == 3 and current == args[2])):
                     for name in ("home", "tmp", "cache", "go-mod", "data", "state", "inbox"):
                         (phase / name).mkdir(mode=0o700, exist_ok=True)
-                    atomic("exec", args[0])
-                print(read("exec"), end="")
+                    if len(args) == 3:
+                        atomic("pending", args[0] + " " + args[1])
+                    else:
+                        atomic("exec", args[0])
+                    current = args[0]
+                print(claimed or current, end="")
             elif action == "stop":
                 stop()
             elif action == "run":

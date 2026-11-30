@@ -42,10 +42,6 @@ func TestLeadResumesItsOwnSessionAcrossIssues(t *testing.T) {
 		require.NotNil(t, member.MemberTaskID)
 		return *member
 	}
-	// Both root writers have already been placed before a lead takes a turn.
-	for _, id := range roots {
-		w.exec(`UPDATE agent_tasks SET machine_id=$2 WHERE id=$1`, id, w.machine)
-	}
 	leads := []domain.TaskMember{start(roots[0]), start(roots[1])}
 	require.Equal(t, leads[0].ProfileID, leads[1].ProfileID)
 	require.NotEqual(t, *leads[0].MemberTaskID, *leads[1].MemberTaskID)

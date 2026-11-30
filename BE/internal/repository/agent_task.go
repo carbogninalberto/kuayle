@@ -761,7 +761,7 @@ func machineSelectionSQL() string {
  AND m.status='running' AND m.desired_status='running'
  AND m.delete_requested_at IS NULL AND m.temporary_expires_at IS NULL
  AND (m.agent_terminal OR EXISTS(SELECT 1 FROM dev_machine_agent_providers cp WHERE cp.machine_id=m.id AND cp.provider_id=$4 AND cp.is_custom AND cp.enabled))
- AND (m.agent_terminal OR policy.allow_sudo OR NOT m.sudo_enabled)
+ AND (policy.allow_sudo OR NOT m.sudo_enabled)
  AND (policy.allow_docker OR NOT EXISTS(SELECT 1 FROM dev_machine_services s WHERE s.machine_id=m.id AND s.service_type='docker'))
  AND NOT EXISTS(SELECT 1 FROM dev_machine_agent_runs r WHERE r.machine_id=m.id AND r.task_id IS NULL AND r.status IN ('queued','starting','running','waiting_input'))
  AND NOT EXISTS(SELECT 1 FROM dev_machine_operations o WHERE o.machine_id=m.id AND o.status IN ('pending','leased')
@@ -853,34 +853,62 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 	if task.State != "preparing" {
 		return MachineReservation{}, ErrAgentTaskConflict
 	}
+	// A member and its root share the conversation lock taken above.
+	var root *memberPlacementRoot
+	if task.Kind == domain.AgentTaskKindReview {
+		root, err = loadMemberPlacementRoot(ctx, tx, task.ID, task.WorkspaceID, task.CreatorID)
+		if err != nil {
+			return MachineReservation{}, err
+		}
+	}
+	if root != nil && root.MachineID != nil {
+		if !root.MachineOwned {
+			return MachineReservation{}, ErrAgentTaskConflict
+		}
+		if task.MachineID == nil || *task.MachineID != *root.MachineID {
+			// Several turns may have queued before their root was placed.
+			if _, err := memberSlot(ctx, tx, root.AgentTask, root.Role, task, root.Read); err != nil {
+				if errors.Is(err, ErrNoTaskSlot) {
+					return MachineReservation{}, ErrAgentTaskConflict
+				}
+				return MachineReservation{}, err
+			}
+			if err := saveTaskMachine(ctx, tx, task, *root.MachineID, false); err != nil {
+				return MachineReservation{}, err
+			}
+		}
+		return MachineReservation{MachineID: *root.MachineID, ReservedID: task.ReservedMachineID, CheckoutID: task.CheckoutID}, tx.Commit()
+	}
+	reservation, err := placeTaskMachine(ctx, tx, task, repositoryID)
+	var wait *MachineSlotWaitError
+	if err != nil && !errors.As(err, &wait) {
+		return MachineReservation{}, err
+	}
+	if err == nil && root != nil {
+		// CreateBundle pins a newly reserved machine when creation commits.
+		// An uncreated reservation may still be cancelled or refused quota.
+		var exists bool
+		if err := tx.GetContext(ctx, &exists, `SELECT EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND workspace_id=$2 AND created_by_user_id=$3)`, reservation.MachineID, task.WorkspaceID, task.CreatorID); err != nil {
+			return MachineReservation{}, err
+		}
+		if exists {
+			if err := saveTaskMachine(ctx, tx, &root.AgentTask, reservation.MachineID, false); err != nil {
+				return MachineReservation{}, err
+			}
+		}
+	}
+	if commitErr := tx.Commit(); commitErr != nil {
+		return MachineReservation{}, commitErr
+	}
+	return reservation, err
+}
+
+func placeTaskMachine(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, repositoryID uuid.UUID) (MachineReservation, error) {
 	reservation := MachineReservation{ReservedID: task.ReservedMachineID, CheckoutID: task.CheckoutID}
 	if task.MachineID != nil {
 		reservation.MachineID = *task.MachineID
 	}
-	// A member's checkout belongs on its root machine even if that machine
-	// disappears between the room tick and the worker claiming the turn.
-	if task.Kind == domain.AgentTaskKindReview {
-		var rootMachine *uuid.UUID
-		err := tx.GetContext(ctx, &rootMachine, `SELECT m.id FROM task_members member
-    JOIN agent_tasks root ON root.id=member.task_id AND root.workspace_id=member.workspace_id
-    LEFT JOIN dev_machines m ON m.id=root.machine_id AND m.workspace_id=root.workspace_id AND m.created_by_user_id=root.creator_id AND root.creator_id=$3 AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
-    WHERE member.member_task_id=$1 AND member.workspace_id=$2`, task.ID, task.WorkspaceID, task.CreatorID)
-		if err == nil {
-			if rootMachine == nil {
-				return MachineReservation{}, ErrAgentTaskConflict
-			}
-			if task.MachineID == nil || *task.MachineID != *rootMachine {
-				if err := saveTaskMachine(ctx, tx, task, *rootMachine, false); err != nil {
-					return MachineReservation{}, err
-				}
-			}
-			reservation.MachineID, reservation.CheckoutID = *rootMachine, task.CheckoutID
-			return reservation, tx.Commit()
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return MachineReservation{}, err
-		}
-	}
+	var err error
 	var gone bool
 	var abandoned *uuid.UUID
 	if task.MachineID != nil {
@@ -924,7 +952,7 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 			return MachineReservation{}, err
 		}
 		reservation.ReservedID, reservation.CheckoutID = task.ReservedMachineID, task.CheckoutID
-		return reservation, tx.Commit()
+		return reservation, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return MachineReservation{}, err
@@ -948,9 +976,6 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 				return MachineReservation{}, err
 			}
 			reservation.ReservedID, reservation.CheckoutID = task.ReservedMachineID, task.CheckoutID
-			if err = tx.Commit(); err != nil {
-				return MachineReservation{}, err
-			}
 		}
 		return reservation, &MachineSlotWaitError{Name: load.Name, Tasks: load.Tasks, Limit: load.Limit}
 	}
@@ -964,7 +989,7 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 		return MachineReservation{}, err
 	}
 	reservation.ReservedID, reservation.CheckoutID = task.ReservedMachineID, task.CheckoutID
-	return reservation, tx.Commit()
+	return reservation, nil
 }
 
 // stopFailure says who stopped an attempt this repository is cancelling, and

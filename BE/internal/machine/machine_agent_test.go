@@ -25,6 +25,8 @@ type machineExecFake struct {
 	claimed     map[string]string
 	exit        string
 	splitStream bool
+	fail        string
+	starts      int
 }
 
 func (f *machineExecFake) ContainerInspect(ctx context.Context, id string, opt client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
@@ -39,9 +41,15 @@ func (f *machineExecFake) ExecCreate(ctx context.Context, id string, opt client.
 	case "lookup":
 		f.stdout = f.claimed[opt.Cmd[2]]
 	case "claim":
-		f.claimed[opt.Cmd[2]] = opt.Cmd[3]
+		if f.fail == "claim" {
+			return client.ExecCreateResult{}, fmt.Errorf("daemon unavailable")
+		}
+		f.claimed[opt.Cmd[2]] = "pending " + opt.Cmd[3]
 		f.stdout = opt.Cmd[3]
 	case "run":
+		if f.fail == "create" {
+			return client.ExecCreateResult{}, fmt.Errorf("daemon unavailable")
+		}
 		f.launches = append(f.launches, opt)
 		return client.ExecCreateResult{ID: fmt.Sprint(len(f.launches))}, nil
 	case "follow":
@@ -62,12 +70,22 @@ func (f *machineExecFake) ExecCreate(ctx context.Context, id string, opt client.
 	}
 	return f.logExecClient.ExecCreate(ctx, id, opt)
 }
-func (f *machineExecFake) ExecStart(context.Context, string, client.ExecStartOptions) (client.ExecStartResult, error) {
+func (f *machineExecFake) ExecStart(_ context.Context, id string, _ client.ExecStartOptions) (client.ExecStartResult, error) {
+	if f.fail == "start" {
+		return client.ExecStartResult{}, fmt.Errorf("daemon unavailable")
+	}
+	for phase, claim := range f.claimed {
+		if claim == "pending "+id {
+			f.claimed[phase] = id
+		}
+	}
+	f.starts++
+	f.exit = "0"
 	return client.ExecStartResult{}, nil
 }
 
 func TestMachineAgentExecAndReplay(t *testing.T) {
-	m := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), RoutingKey: "0123456789abcdef0123", AgentTerminal: true}
+	m := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), RoutingKey: "0123456789abcdef0123", AgentTerminal: true, SudoEnabled: true}
 	p := &domain.DevMachineAgentProvider{ProviderID: "codex"}
 	u := uuid.New()
 	m.CreatedByUserID = &u
@@ -135,7 +153,7 @@ func TestMachineAgentExecAndReplay(t *testing.T) {
 	}
 }
 func TestAgentTerminalResources(t *testing.T) {
-	m := &domain.DevMachine{AgentTerminal: true, PidsLimit: 4096, MemoryMB: 4096}
+	m := &domain.DevMachine{AgentTerminal: true, SudoEnabled: true, PidsLimit: 4096, MemoryMB: 4096}
 	for docker, share := range map[bool]int64{false: 90, true: 55} {
 		t.Run(strconv.FormatBool(docker), func(t *testing.T) {
 			host := (&DockerRuntime{}).secureHostConfig(m, "terminal", "net", "vol", docker)
@@ -164,4 +182,69 @@ func TestCancelMachineAgentStopsOnlyItsGroups(t *testing.T) {
 	run.ContainerSuffix = closingSuffix
 	require.Equal(t, [][]string{{machineAgent, "stop", main}, {machineAgent, "stop", machineAgentPhase(&run)}}, fake.commands)
 	require.Equal(t, "terminal", fake.target)
+}
+
+func TestAgentTerminalRespectsMachineLimits(t *testing.T) {
+	m := &domain.DevMachine{AgentTerminal: true, PidsLimit: 1024}
+	rt := &DockerRuntime{}
+	t.Run("terminal sudo", func(t *testing.T) {
+		host := rt.secureHostConfig(m, "terminal", "net", "vol", false)
+		require.True(t, host.ReadonlyRootfs)
+		require.Contains(t, host.SecurityOpt, "no-new-privileges=true")
+		require.False(t, rt.secureHostConfig(m, "agent", "net", "vol", false).ReadonlyRootfs)
+	})
+	t.Run("terminal PID cap", func(t *testing.T) {
+		for _, sudo := range []bool{true, false} {
+			m.SudoEnabled = sudo
+			require.Equal(t, int64(1024), *rt.secureHostConfig(m, "terminal", "net", "vol", false).PidsLimit)
+		}
+	})
+}
+
+func TestMachineLaunchRetriesInfrastructureFailures(t *testing.T) {
+	for _, point := range []string{"create", "claim", "inbox", "start", "record start"} {
+		t.Run(point, func(t *testing.T) {
+			owner, task := uuid.New(), uuid.New()
+			m := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), CreatedByUserID: &owner, AgentTerminal: true, SudoEnabled: true}
+			run := &domain.DevMachineAgentRun{ID: uuid.New(), Execution: "machine", ProviderID: "codex", Mode: "autonomous", WorkspaceID: m.WorkspaceID, MachineID: m.ID, RequestedByUserID: &owner, TaskID: &task}
+			checkout := &domain.DevMachineCheckout{MachineID: m.ID, WorkspaceID: m.WorkspaceID, WorkspacePath: "/workspace/tasks/test", ScopeKey: task.String()}
+			fake := &machineExecFake{machine: m, claimed: map[string]string{}, fail: point}
+			rt := &DockerRuntime{client: fake}
+			transient := fmt.Errorf("temporary database failure")
+			obs := &AgentObserver{PrepareInbox: func(context.Context) error {
+				if fake.fail == "inbox" {
+					return transient
+				}
+				return nil
+			}, Started: func(string) error {
+				if fake.fail == "record start" {
+					return transient
+				}
+				return nil
+			}}
+			execute := func() (*AgentExecution, error) {
+				return rt.runMachineAgent(context.Background(), m, run, checkout, []string{"codex"}, nil, nil, obs)
+			}
+			_, err := execute()
+			require.ErrorIs(t, err, errRetryMachineLaunch)
+			require.NotContains(t, fake.commands, []string{machineAgent, "stop", machineAgentPhase(run)})
+			fake.fail = ""
+			result, err := execute()
+			require.NoError(t, err)
+			require.Zero(t, result.ExitCode)
+			require.Equal(t, 1, fake.starts)
+		})
+	}
+}
+
+func TestSupersededMachineFollowerLeavesWinningClaimAlone(t *testing.T) {
+	owner := uuid.New()
+	m := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), CreatedByUserID: &owner, AgentTerminal: true, SudoEnabled: true}
+	run := &domain.DevMachineAgentRun{ID: uuid.New(), MachineID: m.ID, WorkspaceID: m.WorkspaceID, RequestedByUserID: &owner}
+	phase := machineAgentPhase(run)
+	fake := &machineExecFake{machine: m, claimed: map[string]string{phase: "old-id"}}
+	observer := &AgentObserver{Started: func(string) error { fake.claimed[phase] = "pending new-id"; return nil }}
+	_, err := (&DockerRuntime{client: fake}).runMachineAgent(t.Context(), m, run, nil, []string{"codex"}, nil, nil, observer)
+	require.ErrorIs(t, err, errRetryMachineLaunch)
+	require.NotContains(t, fake.commands, []string{machineAgent, "stop", phase})
 }

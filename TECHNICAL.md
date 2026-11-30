@@ -10,7 +10,7 @@ Dev Machines target trusted self-hosted workspaces. Docker hardening reduces ris
 
 ## Principles
 
-- A Dev Machine has a developer terminal, an egress proxy and an optional Docker daemon. Built-in agents run in the terminal using `DEV_MACHINE_HEADLESS_IMAGE`. Custom CLI attempts run in their configured image.
+- A Dev Machine has a developer terminal, an egress proxy and an optional Docker daemon. Built-in agents use `DEV_MACHINE_HEADLESS_IMAGE` in a per-run container or a workspace-approved sudo agent terminal. Custom CLI attempts run in their configured image.
 - Generic machine creation does not require repository, branch, issue, project, or manual TTL input. Friendly random names are case-insensitively unique per creator within a workspace and can be checked through the availability API.
 - Repository defaults resolve from issue, then project, then team, then workspace. A manually used machine has affinity to one repository and can host multiple issue worktrees from it. A machine that agent tasks use serves several repositories: each repository is cached once on the machine and every task gets its own worktree. Tasks by the same creator in the same workspace can share a suitable running machine under the [task machine reuse](#task-machine-reuse) rules.
 - The Kuayle API does not receive the Docker socket.
@@ -74,7 +74,7 @@ Dev Machines target trusted self-hosted workspaces. Docker hardening reduces ris
 ```text
 Dev Machine
 ├── terminal            developer container: ttyd:7681, tmux, Git checkouts and built-in agent processes
-├── agent-*             on-demand custom CLI, check, preview, tool or command container
+├── agent-*             per-run agent, check, preview, tool or command container
 ├── egress              outbound HTTP/HTTPS policy proxy
 ├── docker              optional rootless Docker daemon (workspace policy allow_docker)
 ├── private network     Docker bridge with internal=true
@@ -83,13 +83,13 @@ Dev Machine
 
 Every created container has a deterministic name and labels containing `workspace_id`, `machine_id`, and `routing_key`. Runtime discovery never depends on a publicly exposed port. Every machine has the `profile` `headless` and the `terminal` and `egress` service records (plus `docker` when the workspace allows a daemon); container-backed agent runs have individual service records. Machine exec logs reference the terminal service and the run ID.
 
-The shared workspace is writable by developer and agent containers. The egress container does not receive the workspace mount. The terminal's default home, `/tmp`, `/run` and secret paths use tmpfs. Each built-in attempt has its own home and temporary directory on the workspace volume.
+The shared workspace is writable by developer and agent containers. The egress container does not receive the workspace mount. The terminal's default home, `/tmp`, `/run` and secret paths use tmpfs. Each machine-backed attempt has its own home and temporary directory on the workspace volume.
 
 The terminal and built-in workloads use the machine image, `DEV_MACHINE_HEADLESS_IMAGE` (`devmachine/headless`, see its [README](devmachine/headless/README.md)): an unminimized Ubuntu with common tools, all eight built-in agent CLIs, a fixed font set, Playwright with its Chromium and `kuayle-screenshot`. ttyd listens on `7681`, and terminal sessions attach to named tmux sessions under the container's `HOME`, process tree, tools, and `/workspace`.
 
 **Upgrading from the multi-image layout (migration 215).** Earlier releases also had `standard` machines with a code-server IDE (sharing its container with the terminal), an optional KasmVNC/Chrome browser, an activity collector, provider-specific agent images and Development Environment snapshots. `000215_single_machine_image` makes every machine `headless`: a standard machine's terminal keeps its record with no image, so the next start (or the idle image update of a running machine) replaces the IDE container with a terminal container from the single image, and a machine without a terminal gets one. The `ide`, `browser` and `collector` service rows are deleted (their containers are removed at the next provisioning, `removeRetiredServiceContainers`), variables targeted at `ide` move to `terminal` (an existing terminal variable of the same name wins), and browser and collector variables, `dev_machine_tokens`, `dev_machine_environments`, `snapshot_environment` operations and the `environment_id`, `environment_builder` and `services_config` columns are dropped. The workspace volume is kept. The machine manager removes leftover snapshot images (label `com.kuayle.kind=dev-machine-environment`) when it starts (`RemoveEnvironmentImages`). The down migration restores the schema only, not the removed data.
 
-Migration 217 records the execution backend at dispatch. Built-in attempts and their closing continuations execute in the terminal. Custom providers and attempts created before the migration use their per-run containers (`kuayle-<routing key>-agent-<run>`). Tasks can share a machine up to its [task limit](#task-machine-reuse), each in its own worktree. A user's own (non-task) agent run keeps the machine to itself (partial unique index `idx_dev_machine_agent_runs_one_active_manual`).
+Migration 217 records the execution backend at dispatch. Autonomous built-in attempts and their closing continuations execute in an agent terminal provisioned with sudo while the workspace allows sudo. Interactive attempts, custom providers, machines without an eligible terminal and attempts created before the migration use per-run containers (`kuayle-<routing key>-agent-<run>`). Tasks can share a machine up to its [task limit](#task-machine-reuse), each in its own worktree. A user's own (non-task) agent run keeps the machine to itself (partial unique index `idx_dev_machine_agent_runs_one_active_manual`).
 
 ## Network Isolation
 
@@ -228,7 +228,7 @@ ports. The start scripts install the Kuayle-owned `kuayle-qa` skill for Claude
 Code, Codex and OpenCode (`~/.claude/skills/kuayle-qa/SKILL.md`,
 `~/.codex/skills/kuayle-qa/SKILL.md`, `~/.config/opencode/skill/kuayle-qa/SKILL.md`), refreshed on every start, and the
 `kuayle-agents` messaging skill, which the agent runner also installs in each
-autonomous attempt's home. Built-in attempts run in their own process group
+autonomous attempt's home. Machine-backed attempts run in their own process group
 in the terminal, and the manager stops that group when the attempt ends. An agent checks its
 own work in the task checkout: the machine image ships Playwright (its Chromium in `/opt/ms-playwright`, which only
 `kuayle-screenshot` points at, so a project's own Playwright installs its browsers as
@@ -270,14 +270,13 @@ container:
   install` for the system packages a project needs, because the image ships no
   compilers (`build-essential` pulls `linux-libc-dev`, whose kernel advisories
   fail the image scan) and Development Environments no longer exist.
-- **Terminals provisioned for agents.** A task machine, or a personal machine
-  created with a built-in provider, records `agent_terminal`. Anyone able to
-  use its terminal has passwordless sudo, including its owner's agents.
-  The workspace “sudo in terminals” setting applies to terminal-only machines.
-  Temporary conversation machines keep their restricted terminal.
-- **Other personal terminals.** The workspace can enable sudo at creation
-  (`allow_sudo`, recorded in `sudo_enabled`). Turning it off blocks subsequent
-  starts of these sudo-enabled terminals.
+- **Developer terminals with workspace approval.** The workspace opts in
+  with `allow_sudo`, recorded at creation in `sudo_enabled`. Temporary
+  conversation machines keep a restricted terminal. Spawn, start and task
+  machine selection recheck the workspace policy for sudo-enabled machines.
+  On a sudo-enabled machine, `agent_terminal` allows autonomous built-in
+  agents to use that terminal. On a restricted terminal their attempts use
+  per-run agent containers with the agent-class configuration.
 
 **Containers.** A relaxed container has a writable root filesystem, no
 `no-new-privileges`, and Docker's default capability set minus `NET_RAW`. It
@@ -289,10 +288,10 @@ with hard quotas (the default) it is bounded by the machine's disk size
 (Docker's `size` storage option, which the data root's project quotas
 support); in monitored mode nothing bounds it and the host free-space floor is
 the only protection. The egress and Docker daemon containers never get this
-relaxation. Packages installed in a built-in attempt persist in the terminal's writable
+relaxation. Packages installed by a terminal exec persist in the terminal's writable
 layer until recreation. Files on the workspace volume survive recreation.
 
-**Trust boundary.** The owner, terminal and all built-in attempts on the
+**Trust boundary.** The owner, terminal and attempts executing in it on the
 machine share one trust domain. An agent can read sibling processes and
 credentials, replace system binaries or managed hooks, or change another
 checkout. A planning or review turn still has its before/after worktree
@@ -605,7 +604,7 @@ Completed autonomous provider stdout/stderr is collected and redacted before per
 
 ### Human and Agent
 
-The user attaches native terminal tabs rendered by the main UI and opens exposed app ports from Kuayle. Terminal tabs speak `ttyd.v1` over the dedicated terminal host and attach to tmux sessions inside the developer container. All eight built-in CLIs are available directly from that terminal. There is no in-browser IDE or remote browser. Agents run only as [agent tasks](BE/docs/agent-tasks.md) started from an issue chat (or an automation); each attempt has a `dev_machine_agent_runs` record and a timeout. New built-in attempts run through Docker exec in the creator's terminal. Custom providers and existing container-backed attempts use their per-run container. The manual "Run agent" dialog, its run list and trace sheet, and the `agent-runs` HTTP routes were retired; existing run records stay as task attempts.
+The user attaches native terminal tabs rendered by the main UI and opens exposed app ports from Kuayle. Terminal tabs speak `ttyd.v1` over the dedicated terminal host and attach to tmux sessions inside the developer container. All eight built-in CLIs are available directly from that terminal. There is no in-browser IDE or remote browser. Agents run only as [agent tasks](BE/docs/agent-tasks.md) started from an issue chat (or an automation); each attempt has a `dev_machine_agent_runs` record and a timeout. Autonomous built-in attempts use Docker exec when the creator's agent terminal has workspace-approved sudo. All other attempts use per-run containers. The manual "Run agent" dialog, its run list and trace sheet, and the `agent-runs` HTTP routes were retired; existing run records stay as task attempts.
 
 ### Agent Only
 
@@ -874,7 +873,7 @@ A `custom` size picks CPU (1, 2, 4, 6, 8, 12 or 16 vCPU) and memory (2, 4, 8, 12
 
 **Task machines.** Machines Kuayle creates itself for agent tasks (issue delegations, the assistant's delegate tool and automations all go through agent tasks) are headless custom machines sized by the workspace policy's `task_machine_cpu_millis`, `task_machine_memory_mb` and `task_machine_disk_gb` (Settings → Dev Machines → Policy → Task machines). The defaults are 4 vCPU, 8 GB and 20 GB; migration 90 gives existing workspaces the same values (task machines were previously `small`, whose 4 GB left an agent such as Claude Code 1.4 GB and was OOM-killed under builds). The same size rules apply, and the task disk must stay within `max_disk_gb`. Changes affect task machines created afterwards; reused task machines keep their size.
 
-The manager assigns a bounded percentage of the profile to each service and applies Docker `NanoCPUs`, memory, memory-swap, and PID limits (`containerSharePercent` in `BE/internal/machine/docker.go`). With individual container limits, the terminal on an agent machine gets 90% of machine CPU and memory, or 55% when the Docker daemon gets 40%. Egress gets 5%. The terminal has at least 4,096 PID slots for all agents together. Container-backed agents and checks retain their previous 50% share (35% with Docker), split for memory across running container-backed tasks with the existing 1 GiB floor. Terminal-only machines keep their previous 40% or 35% ceiling and 1,024-PID floor. On hosts using a machine slice, the slice bounds total CPU and memory and workload containers can borrow the full allocation. There is no separate exec memory limit or per-run CPU, RSS or peak PID sample. Machine metrics include the agents. Exit 137 on an exec is reported as a possible shared memory limit. A SIGKILL exit alone cannot establish an OOM kill.
+The manager assigns a bounded percentage of the profile to each service and applies Docker `NanoCPUs`, memory, memory-swap, and PID limits (`containerSharePercent` in `BE/internal/machine/docker.go`). With individual container limits, a sudo-enabled agent terminal gets 90% of machine CPU and memory, or 55% when the Docker daemon gets 40%. Egress gets 5%. The agent terminal's PID limit is the larger of its process share and 4,096, capped at the machine's configured PID limit. Container-backed agents and checks retain their previous 50% share (35% with Docker), split for memory across running container-backed tasks with the existing 1 GiB floor. Other terminals use a 40% or 35% CPU and memory ceiling. Ordinary developer terminals have a 1,024-PID floor. On hosts using a machine slice, the slice bounds total CPU and memory and workload containers can borrow the full allocation. There is no separate exec memory limit or per-run CPU, RSS or peak PID sample. Machine metrics include the agents. Exit 137 on an exec is reported as a possible shared memory limit. A SIGKILL exit alone cannot establish an OOM kill.
 
 **Live resize.** `PATCH /dev-machines/:machineId` with any of `cpu_millis`,
 `memory_mb` and `disk_gb` (omitted values keep the current size; a request
@@ -960,7 +959,7 @@ Workspace policy controls:
 ### Task machine reuse
 
 A new task uses a running machine owned by its creator in the same workspace.
-Unattended automations act as their owner. An approved automation acts as its approver. Placement follows that task creator. Pipeline member turns use the root task's machine and wait for its slots. Built-in attempts need an agent terminal. Manual machines are creator-scoped, and terminal-only machines remain available for their configured custom providers. Placement and dispatch check ownership in the workspace. Temporary
+Unattended automations act as their owner. An approved automation acts as its approver. Placement follows that task creator. Pipeline member turns use the root task's machine and wait for its slots. When a member goes first, its reservation also places the root. Manual machines are creator-scoped, and terminal-only machines remain available for their configured custom providers. Placement and dispatch check ownership in the workspace. Temporary
 machines and machines being deleted are excluded. A manual agent session or
 pending or leased stop, pause, teardown, check, tool or command also excludes
 the machine.
@@ -1106,7 +1105,7 @@ Settings → Agent configuration manages workspace model servers and which codin
 
 Model discovery calls `GET <openai>/models` with a bearer key, or `GET <anthropic>/v1/models` with `x-api-key`, through a client that dials only public addresses unless `AI_ALLOW_PRIVATE_NETWORK` is set and never follows redirects. A saved server's key is only sent to the URLs saved with it. At most 500 IDs matching `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}` are kept. Discovery returns labels from `display_name` or `name` as an optional `model_names` map keyed by ID. The settings form saves the map alongside the IDs. Pickers use the ID as the label when a server supplies no display name or when its list predates label storage.
 
-Servers are workspace data. The terminal receives the default server and the manager configures each attempt with its recorded server. These settings include `KUAYLE_MODEL_API_KEY`, `KUAYLE_MODEL`, `KUAYLE_MODEL_THINKING`, `KUAYLE_MODEL_LIST`, `KUAYLE_MODEL_OPENAI_BASE_URL` and, for an Anthropic-compatible server, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the Claude Code model aliases. The manager passes them in the exec environment for built-in attempts and through `/run/kuayle-secrets` for the terminal and container-backed agents. A rotated key takes effect on the next terminal start or newly dispatched attempt.
+Servers are workspace data. The terminal receives the default server and the manager configures each attempt with its recorded server. These settings include `KUAYLE_MODEL_API_KEY`, `KUAYLE_MODEL`, `KUAYLE_MODEL_THINKING`, `KUAYLE_MODEL_LIST`, `KUAYLE_MODEL_OPENAI_BASE_URL` and, for an Anthropic-compatible server, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the Claude Code model aliases. The manager passes them in the exec environment for machine-backed attempts and through `/run/kuayle-secrets` for the terminal and container-backed agents. A rotated key takes effect on the next terminal start or newly dispatched attempt.
 
 The terminal start script and the autonomous agent runner create `$HOME/.codex/config.toml` (mode 0600) for the default server only when the file is absent, map Codex `off` to `none`, and leave an existing user-managed configuration unchanged. They also generate `$HOME/.codex/model-catalogs/kuayle.json` from the installed Codex's bundled catalog (`codex-model-catalog.cjs`) for the server's models, so Codex's `/model` picker offers only those; if generation fails, the config omits the catalog and the configured model still works. The same scripts link `~/.codex/packages` (Codex's managed app-server, about 400 MB per version) to `/workspace/.kuayle/codex-packages`, so the download lives on the machine's workspace volume and is shared by its terminal and agent containers.
 

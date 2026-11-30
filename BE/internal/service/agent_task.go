@@ -705,7 +705,7 @@ func (r *devMachineTaskRuntime) Prepare(ctx context.Context, task *domain.AgentT
 	default:
 		return false, ErrInvalidOperation
 	}
-	if machine.AgentTerminal {
+	if machine.AgentTerminal && machine.SudoEnabled {
 		services, err := s.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
 		if err != nil {
 			return false, err
@@ -862,7 +862,7 @@ func (r *devMachineTaskRuntime) Attempt(ctx context.Context, task domain.AgentTa
 		if err != nil {
 			return nil, err
 		}
-		prompt = assembly.apply(domain.PromptSourceMessages, withLiveMessages(prompt, taskInbox(task), live))
+		prompt = assembly.apply(domain.PromptSourceMessages, withLiveMessages(prompt, liveInboxInShell, live))
 	}
 	bundle := &domain.AgentProfileBundle{}
 	lessons := ""
@@ -1277,13 +1277,6 @@ func withQA(prompt string, task domain.AgentTask) string {
 	return prompt + "\n\n" + line
 }
 
-func taskInbox(task domain.AgentTask) string {
-	if task.Provider == "custom" {
-		return domain.AgentLiveInboxPath
-	}
-	return domain.MachineLiveInbox(task.RunID)
-}
-
 // withContract adds the implementation and communication instructions for a writing attempt.
 func withContract(prompt string, task domain.AgentTask, related []domain.RelatedWork) string {
 	prompt = withQA(prompt, task)
@@ -1291,7 +1284,7 @@ func withContract(prompt string, task domain.AgentTask, related []domain.Related
 	prompt = withPullRequestFile(prompt)
 	prompt += "\n\nBefore finishing, run the tests relevant to your change. In your summary, say what you ran and what you skipped."
 	prompt = withOutbox(prompt, related)
-	prompt = withLiveChannel(prompt, taskInbox(task))
+	prompt = withLiveChannel(prompt, liveInboxInShell)
 	return prompt
 }
 

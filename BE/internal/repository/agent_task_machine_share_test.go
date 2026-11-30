@@ -672,3 +672,14 @@ func TestReservationNeverRetainsAnotherCreatorsMachine(t *testing.T) {
 	_, err = memberSlot(f.ctx, tx, root, "reviewer", &task, 0)
 	require.ErrorIs(t, err, ErrNoTaskSlot)
 }
+
+func TestPlacementSkipsSudoTerminalAfterPolicyRevocation(t *testing.T) {
+	f := newMachineShareFixture(t)
+	task := f.preparingTask(t)
+	id := f.runningMachine(t, "1 minute")
+	f.exec(t, `UPDATE dev_machines SET sudo_enabled=true WHERE id=$1`, id)
+	f.exec(t, `UPDATE dev_machine_workspace_policies SET allow_sudo=false WHERE workspace_id=$1`, f.workspaceID)
+	placed, err := f.repo.ReserveMachine(f.ctx, task, uuid.New())
+	require.NoError(t, err)
+	require.Equal(t, task.ReservedMachineID, placed.MachineID)
+}

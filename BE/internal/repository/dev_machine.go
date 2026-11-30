@@ -231,6 +231,29 @@ func (r *DevMachineRepository) CreateBundle(
 		return err
 	}
 
+	// A first pipeline member can provision its own reservation. Its root
+	// acquires an actual machine, atomically with this insert. If another turn
+	// already placed the root, roll back and let this member join it instead.
+	if authority, ok := domain.TaskExecutionFromContext(ctx); ok {
+		if machine.CreatedByUserID == nil {
+			return ErrAgentTaskUnauthorized
+		}
+		root, err := loadMemberPlacementRoot(ctx, tx, authority.TaskID, machine.WorkspaceID, *machine.CreatedByUserID)
+		if err != nil {
+			return err
+		}
+		if root != nil {
+			if root.MachineID != nil && *root.MachineID != machine.ID {
+				return ErrAgentTaskConflict
+			}
+			if root.MachineID == nil {
+				if err := saveTaskMachine(ctx, tx, &root.AgentTask, machine.ID, false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	for i := range providers {
 		provider := &providers[i]
 		if err := tx.QueryRowContext(ctx, `INSERT INTO dev_machine_agent_providers
@@ -1159,7 +1182,7 @@ func (r *DevMachineRepository) CreateAgentRun(ctx context.Context, run *domain.D
 	}
 	if run.TaskID != nil || run.Execution == "machine" {
 		var allowed bool
-		err := tx.GetContext(ctx, &allowed, `SELECT ($5<>'machine' OR m.agent_terminal)
+		err := tx.GetContext(ctx, &allowed, `SELECT ($5<>'machine' OR (m.agent_terminal AND m.sudo_enabled AND EXISTS(SELECT 1 FROM dev_machine_workspace_policies p WHERE p.workspace_id=m.workspace_id AND p.enabled AND p.allow_sudo)))
             AND m.created_by_user_id IS NOT NULL AND m.created_by_user_id IS NOT DISTINCT FROM $3
             AND ($4::uuid IS NULL OR EXISTS(
                 SELECT 1 FROM agent_tasks t WHERE t.id=$4 AND t.creator_id=$3 AND t.workspace_id=m.workspace_id
@@ -1437,6 +1460,20 @@ func (r *DevMachineRepository) CompleteAgentRun(ctx context.Context, run *domain
 		run.FailureClass, run.FailureRule, postgresTextPointer(run.FailureCause), nullJSON(run.Environment), nullJSON(run.OutputCuts),
 		usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, usage.CostUSD)
 	return err
+}
+
+// FailOrphanedAgentRun returns whether this follower recorded the failure.
+// A cancellation or another follower can finish the run during runtime cleanup.
+func (r *DevMachineRepository) FailOrphanedAgentRun(ctx context.Context, run *domain.DevMachineAgentRun) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE dev_machine_agent_runs SET status='failed', exit_code=-1,
+ error_message=$2, failure_class=$3, failure_rule=$4, failure_cause=$5, completed_at=now()
+ WHERE id=$1 AND status IN ('queued','starting','running','waiting_input')`, run.ID,
+		postgresTextPointer(run.ErrorMessage), run.FailureClass, run.FailureRule, postgresTextPointer(run.FailureCause))
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
 }
 
 // RecordAgentRunEnvironment keeps what a run was given when its container

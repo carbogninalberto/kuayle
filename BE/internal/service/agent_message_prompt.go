@@ -60,6 +60,9 @@ type agentLiveMessageSource interface {
 // enforces it: see domain.AgentLiveUnansweredFile.
 const liveReplyRule = "Every one of these messages needs your reply before this step can finish: write {\"to\":\"orchestrator\",\"reply_to\":<message number>,\"body\":\"...\"} to `.kuayle/outbox/<name>.json` at this worktree's root, one file per message, saying what you understood and what you will do differently. Kuayle asks you again for a reply you leave out, and shows the person every message you did not answer."
 
+// The terminal sets KUAYLE_LIVE_INBOX; per-run containers mount the default path.
+const liveInboxInShell = "${KUAYLE_LIVE_INBOX:-" + domain.AgentLiveInboxPath + "}"
+
 // withLiveMessages appends what the task's owner sent through the live
 // channel and this attempt must take up: messages sent while no attempt ran,
 // the message a person interrupted the previous attempt for, and messages

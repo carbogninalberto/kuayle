@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,12 +12,15 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
 const machineAgent = "/usr/local/bin/kuayle-machine-agent"
+
+var errRetryMachineLaunch = errors.New("retry machine agent launch")
 
 func machineAgentPhase(run *domain.DevMachineAgentRun) string {
 	phase := "main"
@@ -27,7 +31,7 @@ func machineAgentPhase(run *domain.DevMachineAgentRun) string {
 }
 
 func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachine, run *domain.DevMachineAgentRun, checkout *domain.DevMachineCheckout, argv, env []string, secrets map[string]string, observer *AgentObserver) (result *AgentExecution, err error) {
-	if m.ID != run.MachineID || m.WorkspaceID != run.WorkspaceID || m.CreatedByUserID == nil || run.RequestedByUserID == nil || *m.CreatedByUserID != *run.RequestedByUserID || !m.AgentTerminal {
+	if m.ID != run.MachineID || m.WorkspaceID != run.WorkspaceID || m.CreatedByUserID == nil || run.RequestedByUserID == nil || *m.CreatedByUserID != *run.RequestedByUserID || !m.AgentTerminal || !m.SudoEnabled {
 		return nil, fmt.Errorf("agent terminal ownership or configuration mismatch")
 	}
 	if run.ContainerSuffix != "" && run.ContainerSuffix != closingSuffix {
@@ -43,11 +47,33 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 	} else if run.TaskID != nil || run.CheckoutID != nil {
 		return nil, fmt.Errorf("task checkout unavailable")
 	}
-	terminal := "kuayle-" + m.RoutingKey + "-terminal"
+	terminalName := "kuayle-" + m.RoutingKey + "-terminal"
 	phase := machineAgentPhase(run)
-	inspected, err := r.client.ContainerInspect(ctx, terminal, client.ContainerInspectOptions{})
+	// Before following the process, Docker and database failures can be
+	// retried from the journal, even if recording Started failed after launch.
+	var terminal string
+	following := false
+	defer func() {
+		if err == nil || errors.Is(err, ErrAgentDetached) || errors.Is(err, ErrAgentContainerGone) || errors.Is(err, errRetryMachineLaunch) {
+			return
+		}
+		authorityLost := errors.Is(err, repository.ErrAgentTaskUnauthorized) || errors.Is(err, sql.ErrNoRows)
+		if !following && !authorityLost && ctx.Err() != context.DeadlineExceeded {
+			err = errors.Join(errRetryMachineLaunch, err)
+			return
+		}
+		if terminal == "" {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, stopErr := r.execOutput(cleanup, terminal, []string{machineAgent, "stop", phase})
+		err = errors.Join(err, stopErr)
+	}()
+	reattachOnly := observer != nil && observer.ReattachOnly
+	inspected, err := r.client.ContainerInspect(ctx, terminalName, client.ContainerInspectOptions{})
 	if err != nil {
-		if errdefs.IsNotFound(err) && run.StartedAt != nil {
+		if errdefs.IsNotFound(err) && (run.StartedAt != nil || reattachOnly) {
 			return nil, ErrAgentContainerGone
 		}
 		return nil, err
@@ -62,27 +88,14 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 	}
 	id, err := control("lookup")
 	if err != nil {
-		if run.StartedAt != nil && r.terminalGone(ctx, terminal) {
+		if (run.StartedAt != nil || reattachOnly) && r.terminalGone(ctx, terminal) {
 			return nil, ErrAgentContainerGone
 		}
 		return nil, err
 	}
-	if id == "" && ((run.StartedAt != nil && run.ContainerSuffix == "") || (observer != nil && observer.ReattachOnly)) {
+	if id == "" && ((run.StartedAt != nil && run.ContainerSuffix == "") || reattachOnly) {
 		return nil, ErrAgentContainerGone
 	}
-	// Stop on authority, persistence or deadline failure. A handover leaves
-	// both the exec and its journal available to the next lease.
-	defer func() {
-		if err == nil || errors.Is(err, ErrAgentDetached) || errors.Is(err, ErrAgentContainerGone) {
-			return
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_, stopErr := r.execOutput(cleanup, terminal, []string{machineAgent, "stop", phase})
-		if stopErr != nil {
-			err = errors.Join(err, stopErr)
-		}
-	}()
 	authorize := func() error {
 		if observer != nil && observer.Authorize != nil {
 			return observer.Authorize()
@@ -92,7 +105,22 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 	if err := authorize(); err != nil {
 		return nil, err
 	}
-	if id == "" {
+	if id == "" && observer != nil && observer.PrepareCheckout != nil {
+		observer.PrepareCheckout()
+	}
+	// A pending claim has an exec ID, but its wrapper has never admitted
+	// user code. An ambiguous ExecStart response can leave either state.
+	id, pending := strings.CutPrefix(id, "pending ")
+	if pending && !reattachOnly {
+		inspection, err := r.client.ExecInspect(ctx, id, client.ExecInspectOptions{})
+		if err != nil && !errdefs.IsNotFound(err) {
+			return nil, err
+		}
+		pending = !inspection.Running
+	} else {
+		pending = false
+	}
+	if id == "" || pending {
 		environment := append(agentProxyEnvironment(m), env...)
 		for k, v := range secrets {
 			if !validSecretName(k) || strings.ContainsRune(v, 0) {
@@ -118,11 +146,13 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 		if _, ok := secrets["KUAYLE_DOCKER_HOST"]; ok && checkout != nil && run.TaskID != nil && checkout.ScopeKey == run.TaskID.String() {
 			environment = append(environment, "COMPOSE_PROJECT_NAME="+taskComposeProject(cwd))
 		}
+		token := uuid.NewString()
+		environment = append(environment, "KUAYLE_LAUNCH_TOKEN="+token)
 		created, err := r.client.ExecCreate(ctx, terminal, client.ExecCreateOptions{User: "1000:1000", WorkingDir: cwd, Env: environment, Cmd: append([]string{machineAgent, "run", phase, "/usr/bin/setsid", "/usr/local/bin/kuayle-agent-runner"}, argv...)})
 		if err != nil {
 			return nil, err
 		}
-		id, err = control("claim", created.ID)
+		id, err = control("claim", created.ID, token, id)
 		if err != nil {
 			return nil, err
 		}
@@ -148,6 +178,7 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 			return nil, err
 		}
 	}
+	following = true
 	result, err = r.followMachineAgent(ctx, terminal, id, phase, observer)
 	if result != nil {
 		result.MemoryLimitBytes = c.HostConfig.Memory
@@ -247,6 +278,16 @@ func (r *DockerRuntime) followMachineAgent(ctx context.Context, terminal, id, ph
 				// The receipt may have appeared between reading status and inspect.
 				last, err := r.execOutput(follow, terminal, []string{machineAgent, "status", phase})
 				if err == nil && last == "" {
+					// A delayed wrapper can exit after its pending claim was
+					// replaced. The winning lease still owns this phase.
+					claim, err := r.execOutput(follow, terminal, []string{machineAgent, "lookup", phase})
+					if err != nil {
+						return nil, errors.Join(errRetryMachineLaunch, err)
+					}
+					current, pending := strings.CutPrefix(claim, "pending ")
+					if current != "" && (current != id || pending && (observer == nil || !observer.ReattachOnly)) {
+						return nil, errRetryMachineLaunch
+					}
 					return nil, ErrAgentContainerGone
 				}
 			}

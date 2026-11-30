@@ -530,7 +530,7 @@ Docker's bundled init (`HostConfig.Init`, tini) as PID 1: the agent CLIs do not 
 as a `git` child of a tool run, and those zombies count against the container's
 PID limit until the run crashes at it.
 
-A built-in attempt executes as UID 1000 in the recorded checkout. The manager
+An autonomous built-in attempt can execute as UID 1000 in the recorded checkout of a sudo-enabled agent terminal while the workspace allows sudo. The manager
 persists its backend at dispatch (`execution=machine`), claims a Docker exec ID
 on the workspace volume, and starts `kuayle-machine-agent` with the existing
 runner, invocation and per-run exec environment. The main and closing phases
@@ -540,10 +540,13 @@ A manager handover replays those files from zero through the existing redaction,
 event and usage parser. An interrupted stream continues from its byte offsets
 within the same lease. Settlement requires the recorded exit and both complete
 streams. The manager then removes the run directory, including root-owned files. If the terminal is stopped or paused, the next start collects its settled journals. A missing process with
-no receipt is a platform interruption. The worker can retry with a fresh run
-ID under its normal three-retry limit.
+no receipt for the launched main phase is a platform interruption. The worker can retry
+with a fresh run ID under its normal three-retry limit. A pre-launch infrastructure
+failure retries the same phase. Reattachment skips checkout preparation. If a
+closing exec disappears, the main result stands and any outstanding closing asks
+remain unanswered.
 
-Custom providers and rows created before migration 217 use
+Interactive runs, runs without a workspace-approved sudo agent terminal, custom providers and rows created before migration 217 use
 `execution=container`, Docker log replay and the container secret handoff. OpenCode keeps its SQLite
 database (its sessions), logs and other state in `opencode/` under the data
 and state directories; on the home tmpfs they filled it and runs failed with
@@ -1273,7 +1276,7 @@ Retried task-owned machines resume through existing lifecycle policy checks and
 task fencing. A task keeps the machine it was given; when it has none,
 reservation uses a running machine of its creator before creating a new task
 machine: same workspace, not temporary or being deleted, still allowed by the
-enabled policy (Docker must remain allowed, and the terminal sudo policy applies to terminal-only machines),
+enabled policy (a Docker service requires Docker permission and a sudo-enabled terminal requires sudo permission),
 without the user's own agent session or a queued lifecycle, check, tool or
 command operation,
 and working on fewer other active tasks than the machine's own `max_tasks`, or
@@ -1298,7 +1301,7 @@ chosen, since their user paused or stopped them. The full rule is in
 has its own checkout, branch and session directory; attempt creation re-checks
 the limit under the machine lock, so tasks on a shared machine run their
 attempts and publications side by side while checks and tool runs
-still wait for a machine without agent work. Built-in attempts share the terminal memory ceiling. Container-backed agent and check workloads retain individual ceilings. See
+still wait for a machine without agent work. Machine-backed attempts share the terminal memory ceiling. Container-backed agent and check workloads retain individual ceilings. See
 [Resource Limits and Quotas](../../TECHNICAL.md#resource-limits-and-quotas). Preparation starts the task's own machine when its
 user paused or stopped it, and waits for a start already requested. Each start
 is keyed by task, task generation and machine generation, so a machine paused
@@ -2711,7 +2714,9 @@ lets later turns pick up where the last prompt stopped.
   A role already working or waiting on a usage limit stays on its current
   turn. A finished, failed or cancelled member turn wakes the root tick.
 - **Capacity.** Member turns use the same [task machine slots](../../TECHNICAL.md#task-machine-reuse)
-  as other tasks. A non-writer takes a slot on the root task's machine on every turn. The workspace placement lock
+  as other tasks. When the root has no machine, the first non-writer uses normal
+  placement. Reusing an existing machine or creating a new one pins it to the root.
+  Subsequent turns take a slot on that machine. The workspace placement lock
   protects the last slot. Full machines queue turns by oldest unread post
   across tasks. The tick reports the queued roles and polls. The root
   writer takes its slot when its attempt starts.

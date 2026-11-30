@@ -1,6 +1,6 @@
 # Dev Machines (agentic coding)
 
-Dev Machines are an opt-in multi-container subsystem for self-hosted Kuayle, included in releases since v0.1.13. Machines can be created generically, then attach issue worktrees when work starts. Every machine is the same: a developer terminal on the single machine image beside an egress proxy (and, when the workspace allows it, its own Docker daemon), and built-in agents run as processes in that terminal. PostgreSQL-backed operations provide durable reconciliation and authenticated wildcard routing.
+Dev Machines are an opt-in multi-container subsystem for self-hosted Kuayle, included in releases since v0.1.13. Machines can be created generically, then attach issue worktrees when work starts. Every machine is the same: a developer terminal on the single machine image beside an egress proxy (and, when the workspace allows it, its own Docker daemon), and eligible autonomous agents can run as processes in that terminal. PostgreSQL-backed operations provide durable reconciliation and authenticated wildcard routing.
 
 > See [`TECHNICAL.md`](../TECHNICAL.md) for the full specification, architecture diagrams, schema, and API reference.
 
@@ -17,9 +17,9 @@ You (browser)
 
 The implementation:
 
-1. **Run one machine image.** The developer terminal runs ttyd on `7681` (`/workspace`, `HOME`, tools, processes and tmux); built-in attempts share the terminal, and the egress proxy, custom CLI, check and preview containers run separately on the isolated bridge network. The image is a regular Ubuntu with common tools, a fixed font set, Node.js, Go, Python, every built-in agent CLI and Playwright with Chromium. The Kuayle UI renders `@xterm/xterm` natively and speaks `ttyd.v1`; it does not expose ttyd's web page.
+1. **Run one machine image.** The developer terminal runs ttyd on `7681` (`/workspace`, `HOME`, tools, processes and tmux); eligible autonomous built-in attempts share the terminal, and the egress proxy, custom CLI, check and preview containers run separately on the isolated bridge network. The image is a regular Ubuntu with common tools, a fixed font set, Node.js, Go, Python, every built-in agent CLI and Playwright with Chromium. The Kuayle UI renders `@xterm/xterm` natively and speaks `ttyd.v1`; it does not expose ttyd's web page.
 2. **Support multiple agent providers** — Claude Code, Codex, OpenCode, Pi, Qwen Code, Crush, Goose and Kimi, or admin-configured generic CLIs. The machine image includes pinned versions of these eight CLIs, used both in the terminal and for the bounded autonomous runs Kuayle launches and normalizes. Between releases the manager keeps Claude Code, OpenCode, Codex, Pi and Qwen Code current on a shared read-only volume; machines use those only while they fit the installed release (at least its pinned versions, passing its flag check), which the manager checks on every start, so a deploy never leaves an older CLI ahead of the image's. Upgrades replace only CLIs; workspaces, sessions, sign-ins, notebooks and settings stay ([Agent CLI updates](../TECHNICAL.md#sudo-in-machines)).
-3. **Let agents set up and check the project.** Built-in agents have sudo in the terminal. Packages they install are visible to later attempts until the terminal is recreated. Agents start the app, exercise it with Playwright and save screenshots with `kuayle-screenshot`, which renders the same way on every machine.
+3. **Let agents set up and check the project.** Agents can install packages with sudo. Packages installed in a shared terminal last until it is recreated. Packages installed in per-run containers last for that container. Agents start the app, exercise it with Playwright and save screenshots with `kuayle-screenshot`, which renders the same way on every machine.
 4. **Assign random subdomains** through a separate registrable wildcard domain (`*.kuayle-machines.example.net`) with launch-ticket auth and host-restricted machine session cookies. Use a separate registrable domain for browser site isolation by default. Personal/trusted installations may explicitly enable `DEV_MACHINE_ALLOW_SAME_SITE=true`; see the [same-site setup](self-hosting.md#personal-instances-same-site-machines-and-https-without-dns-api-credentials).
 5. **Authenticate** through a dedicated unprivileged Machine Gateway; the privileged Machine Manager is the only Dev Machines runtime component with Docker socket access. The separately optional system updater also mounts the socket when enabled.
 6. **Prepare issue worktrees** from issue, project, team, then workspace repository defaults. One machine has affinity to one repository and can hold several independent issue worktrees from that repository; use a separate machine for another repository or concurrent conflicting work.
@@ -61,19 +61,21 @@ Rolling back the migration restores the schema, not the removed data: machines s
 
 ## Built-in agents in the terminal
 
-A task reuses only its creator's machine. Unattended automations use their owner's identity. Approved automations use the approver's identity. Pipeline member turns share the pipeline root's machine. Ten
+A task reuses only its creator's machine. Unattended automations use their owner's identity. Approved automations use the approver's identity. The first member can place an unassigned pipeline root. Later turns share its machine. On a sudo-enabled agent terminal, ten autonomous
 built-in attempts can work in ten worktrees on one machine with zero additional
 containers. They share its CPU, memory, processes, files and sudo access.
 Separate homes and inboxes prevent accidental collisions. An agent can read
 or modify the owner's terminal, sibling attempts and their credentials.
 
-Task machines and personal machines provisioned with a built-in agent allow
-sudo regardless of “sudo in terminals”. That switch governs other personal
-terminals. Custom CLI providers keep their configured container image.
+The workspace’s “sudo in terminals” setting applies to personal and task machines.
+Autonomous built-in runs use an agent terminal only when sudo was enabled at
+provisioning and the workspace still allows it. Otherwise they use per-run
+containers with agent sudo. Interactive runs also use per-run containers.
+Custom CLI providers keep their configured container image.
 Checks, approved commands, tools, assistant processes and previews keep their
 own containers.
 
 Migration 217 keeps every pre-upgrade run on its container backend. An
 existing agent terminal is replaced at its next start or idle image update.
-An unfinished exec keeps its machine busy. A terminal with historical foreign or unknown run ownership stays ineligible for new built-in attempts. The fallback terminal ceiling is 90% of machine CPU and memory without a Docker daemon and 55% with one. The optional machine slice bounds all workloads together. Machine metrics include execs. Deploy the updated machine image
+An unfinished exec keeps its machine busy. A terminal with historical foreign or unknown run ownership uses per-run containers for built-in attempts. The sudo-enabled agent terminal ceiling is 90% of machine CPU and memory without a Docker daemon and 55% with one. The optional machine slice bounds all workloads together. Machine metrics include execs. Deploy the updated machine image
 with the backend. Before rolling back migration 217, drain the exec runs and stop their machines. The previous manager recreates upgraded terminals on start with its sudo and resource settings.

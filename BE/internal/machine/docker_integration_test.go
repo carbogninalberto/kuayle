@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -53,7 +54,7 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 	})
 
 	owner := uuid.New()
-	machine := &domain.DevMachine{CreatedByUserID: &owner, AgentTerminal: true,
+	machine := &domain.DevMachine{CreatedByUserID: &owner, AgentTerminal: true, SudoEnabled: true,
 		ID: uuid.New(), WorkspaceID: uuid.New(), RoutingKey: routingKey,
 		Status:    domain.DevMachineStatusQueued,
 		CPUMillis: 4000, MemoryMB: 4096, DiskGB: 20, PidsLimit: 1024,
@@ -423,7 +424,7 @@ func requireConcurrentMachineAgents(t *testing.T, ctx context.Context, r *Docker
 		run  *domain.DevMachineAgentRun
 		done chan result
 	}
-	start := func() attempt {
+	start := func(retryInbox bool) attempt {
 		id, taskID := uuid.New(), uuid.New()
 		checkout := &domain.DevMachineCheckout{ID: uuid.New(), WorkspaceID: m.WorkspaceID, MachineID: m.ID, ScopeKey: taskID.String(), WorkspacePath: "/workspace/tasks/integration-" + taskID.String()}
 		_, err := r.execOutput(ctx, terminal, []string{"mkdir", "-p", checkout.WorkspacePath})
@@ -431,9 +432,17 @@ func requireConcurrentMachineAgents(t *testing.T, ctx context.Context, r *Docker
 		argv, err := json.Marshal([]string{"sh", "-ec", `test "$PWD" = "$CHECKOUT"; test "$(id -u)" = 1000; test "$(sudo -n id -u)" = 0; test "$CREDENTIAL" = "$KUAYLE_AGENT_RUN_ID"; echo "$CREDENTIAL"; cat "$KUAYLE_LIVE_INBOX/1.json"; sudo -n mkdir -p "$HOME/root-owned"; sudo -n chmod 700 "$HOME/root-owned"; touch "$HOME/ready"; while test ! -f "$HOME/go"; do sleep .1; done; echo finished`})
 		require.NoError(t, err)
 		run := &domain.DevMachineAgentRun{ID: id, TaskID: &taskID, CheckoutID: &checkout.ID, MachineID: m.ID, WorkspaceID: m.WorkspaceID, RequestedByUserID: m.CreatedByUserID, Mode: "autonomous", Execution: "machine", CommandArgv: argv}
+		secrets := map[string]string{"CREDENTIAL": id.String(), "CHECKOUT": checkout.WorkspacePath}
+		if retryInbox {
+			unavailable := errors.New("inbox temporarily unavailable")
+			_, err := r.RunAgent(ctx, m, run, &domain.DevMachineAgentProvider{}, checkout, secrets, &AgentObserver{
+				PrepareInbox: func(context.Context) error { return unavailable },
+			})
+			require.ErrorIs(t, err, unavailable)
+		}
 		done := make(chan result, 1)
 		go func() {
-			e, err := r.RunAgent(ctx, m, run, &domain.DevMachineAgentProvider{}, checkout, map[string]string{"CREDENTIAL": id.String(), "CHECKOUT": checkout.WorkspacePath}, &AgentObserver{PrepareInbox: func(ctx context.Context) error {
+			e, err := r.RunAgent(ctx, m, run, &domain.DevMachineAgentProvider{}, checkout, secrets, &AgentObserver{PrepareInbox: func(ctx context.Context) error {
 				return r.WriteLiveInbox(ctx, m, run, []domain.AgentLiveInboxFile{{Name: "1.json", Data: []byte(id.String() + " inbox\n")}})
 			}})
 			done <- result{e, err}
@@ -441,7 +450,7 @@ func requireConcurrentMachineAgents(t *testing.T, ctx context.Context, r *Docker
 		return attempt{run, done}
 	}
 	for _, cancelOne := range []bool{false, true} {
-		first, second := start(), start()
+		first, second := start(!cancelOne), start(false)
 		for _, a := range []attempt{first, second} {
 			require.Eventually(t, func() bool {
 				_, err := r.execOutput(ctx, terminal, []string{"test", "-f", machineAgentPhase(a.run) + "/home/ready"})

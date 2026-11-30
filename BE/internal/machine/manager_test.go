@@ -323,6 +323,12 @@ func (f *managerStoreFake) RecordAgentRunEnvironment(_ context.Context, _ uuid.U
 	f.recordedEnvironment = environment
 	return nil
 }
+func (f *managerStoreFake) FailOrphanedAgentRun(ctx context.Context, run *domain.DevMachineAgentRun) (bool, error) {
+	if terminalAgentStatus(f.agentRun.Status) {
+		return false, nil
+	}
+	return true, f.CompleteAgentRun(ctx, run)
+}
 func (f *managerStoreFake) CompleteAgentRun(_ context.Context, run *domain.DevMachineAgentRun) error {
 	copy := *run
 	f.completedRun = &copy

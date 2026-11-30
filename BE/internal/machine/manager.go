@@ -118,6 +118,7 @@ type ManagerStore interface {
 	AuthorizeAgentRun(context.Context, uuid.UUID) error
 	RecordAgentRunEnvironment(context.Context, uuid.UUID, domain.NullJSON) error
 	CompleteAgentRun(context.Context, *domain.DevMachineAgentRun) error
+	FailOrphanedAgentRun(context.Context, *domain.DevMachineAgentRun) (bool, error)
 	CreateEvent(context.Context, *domain.DevMachineEvent) error
 	CreateLogChunk(context.Context, *domain.DevMachineLogChunk) error
 	CreateAgentOutput(context.Context, *domain.DevMachineLogChunk, []domain.DevMachineEvent) error
@@ -755,7 +756,7 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 			return &terminalOperationError{code: "docker_not_allowed", message: "this machine has a Docker daemon, which the workspace no longer allows; delete it and create a new machine"}
 		}
 	}
-	if (operation.Action == domain.DevMachineOpSpawn || operation.Action == domain.DevMachineOpStart) && machine.SudoEnabled && !machine.AgentTerminal {
+	if (operation.Action == domain.DevMachineOpSpawn || operation.Action == domain.DevMachineOpStart) && machine.SudoEnabled {
 		allowed, err := m.store.SudoAllowed(ctx, machine.WorkspaceID)
 		if err != nil {
 			return err
@@ -1456,7 +1457,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		return err
 	}
 	// Reattachment must not reset a member's live checkout to the pinned commit.
-	if run.Execution != "machine" || run.StartedAt == nil {
+	prepareCheckout := func() {
 		m.stageAttachments(ctx, machine, run, checkout)
 		if firstStart {
 			// A notebook file an earlier attempt left never counts for this one.
@@ -1479,6 +1480,9 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 				}
 			}
 		}
+	}
+	if run.Execution != "machine" {
+		prepareCheckout()
 	}
 	if m.shuttingDown() {
 		// A stopping manager starts no container: the next manager does.
@@ -1581,12 +1585,27 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	if run.Mode != "interactive" {
 		stopLive = m.startLiveChannel(runContext, machine, run)
 	}
-	worktreeBefore := m.worktreeBefore(ctx, machine, run, runServices, checkout)
+	var worktreeBefore string
+	if run.Execution == "machine" {
+		if run.WorktreeBefore != nil {
+			worktreeBefore = *run.WorktreeBefore
+		}
+		observer.PrepareCheckout = func() {
+			prepareCheckout()
+			worktreeBefore = m.worktreeBefore(ctx, machine, run, runServices, checkout)
+		}
+	} else {
+		worktreeBefore = m.worktreeBefore(ctx, machine, run, runServices, checkout)
+	}
 	execution, executionErr := m.runtime.RunAgent(runContext, machine, run, providerRecord, checkout, secrets.Environment, observer)
 	if errors.Is(executionErr, ErrAgentDetached) {
 		// The container keeps running; the next manager re-adopts it.
 		stopLive()
 		return errManagerShutdown
+	}
+	if errors.Is(executionErr, errRetryMachineLaunch) {
+		stopLive()
+		return executionErr
 	}
 	if errors.Is(executionErr, ErrAgentContainerGone) {
 		stopLive()
@@ -1664,9 +1683,6 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		closingState{services: services, collectErr: collectErr, exited: exited, concluded: ended && status != "failed", succeeded: ended && status == "succeeded", unchangedRun: unchangedRun,
 			planTooLong: run.WorktreeReadOnly && first.FinalMessage && first.SummaryTruncated, summary: first.Summary,
 			parseReply: func(stdout, stderr string) agent.RunResult { return provider.ParseResult(stdout, stderr, 0) }})
-	if errors.Is(closingErr, ErrAgentContainerGone) {
-		return m.completeOrphanedRun(ctx, machine, run)
-	}
 	if closingErr != nil {
 		// The attempt's container has exited; the next manager re-adopts it,
 		// replays its log and asks then, since closing_asked_at was not taken.
@@ -1889,6 +1905,12 @@ func (m *Manager) cleanSettledJournalsAfterStart(ctx context.Context, machine *d
 // machine manager followed it. The container is not re-created: what the agent
 // did is gone with it, so the run is a platform failure of the restart.
 func (m *Manager) completeOrphanedRun(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun) error {
+	current, err := m.store.GetAgentRunInternal(ctx, run.ID)
+	if err != nil || current == nil || terminalAgentStatus(current.Status) {
+		return err
+	}
+	failed := *current
+	run = &failed
 	run.Status = domain.DevMachineAgentRunStatusFailed
 	code := -1
 	run.ExitCode = &code
@@ -1907,7 +1929,8 @@ func (m *Manager) completeOrphanedRun(ctx context.Context, machine *domain.DevMa
 		log.WithFields(log.Fields{"machine_id": machine.ID, "agent_run_id": run.ID}).WithError(cleanupErr).Warn("the orphaned agent run's containers and networks could not be removed")
 	}
 	cancelCleanup()
-	if err := m.store.CompleteAgentRun(ctx, run); err != nil {
+	recorded, err := m.store.FailOrphanedAgentRun(ctx, run)
+	if err != nil || !recorded {
 		return err
 	}
 	if err := m.cleanMachineRun(ctx, run); err != nil {

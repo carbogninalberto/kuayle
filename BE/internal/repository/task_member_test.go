@@ -459,3 +459,46 @@ func TestAMembersTurnReadsItsPinnedCommit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, firstCommit, commit, "the turn's run keeps reading it until the next turn")
 }
+
+func TestFirstMemberPlacesItsPipelineRoot(t *testing.T) {
+	for _, reuse := range []bool{true, false} {
+		f := newMemberFixture(t)
+		_, err := f.db.Exec(`UPDATE agent_tasks SET machine_id=NULL WHERE id=$1`, f.task.ID)
+		require.NoError(t, err)
+		_, err = f.db.Exec(`UPDATE dev_machines SET agent_terminal=true, status=CASE WHEN $2 THEN 'running' ELSE 'stopped' END::dev_machine_status WHERE id=$1`, f.machine, reuse)
+		require.NoError(t, err)
+		member, err := f.repo.StartMemberTurn(f.ctx, f.task.ID, "reviewer", false)
+		require.NoError(t, err)
+		task := f.memberTask(member)
+		require.Nil(t, task.MachineID)
+		_, err = f.db.Exec(`UPDATE agent_tasks SET state='preparing',lease_token=gen_random_uuid(),lease_expires_at=now()+interval '1 minute' WHERE id=$1`, task.ID)
+		require.NoError(t, err)
+		task = f.memberTask(member)
+		res, err := f.repo.ReserveMachine(f.ctx, task, uuid.New())
+		require.NoError(t, err)
+		want := f.machine
+		if !reuse {
+			want = task.ReservedMachineID
+			// A reservation can fail quota or be cancelled before creation.
+			// The root must remain placeable until the machine exists.
+			var rootMachine *uuid.UUID
+			require.NoError(t, f.db.Get(&rootMachine, `SELECT machine_id FROM agent_tasks WHERE id=$1`, f.task.ID))
+			require.Nil(t, rootMachine)
+			machine := &domain.DevMachine{
+				ID: want, WorkspaceID: task.WorkspaceID, CreatedByUserID: &task.CreatorID,
+				RoutingKey: "firstmember000001", Name: "member-machine", Status: "queued", DesiredStatus: "running", Generation: 1,
+				RepoProvider: "github", MachineSize: "small", CPUMillis: 2000, MemoryMB: 4096, DiskGB: 20, PidsLimit: 4096,
+				Labels: []byte(`{}`), AgentTerminal: true,
+			}
+			operation := &domain.DevMachineOperation{ID: uuid.New(), WorkspaceID: machine.WorkspaceID, MachineID: want, Action: domain.DevMachineOpSpawn, Status: "pending", Generation: 1, IdempotencyKey: "spawn:1", MaxAttempts: 3}
+			require.NoError(t, f.env.repository.CreateBundle(domain.WithTaskExecution(f.ctx, task), machine, nil, nil, nil, nil, operation))
+		}
+		require.Equal(t, want, res.MachineID)
+		var rootMachine uuid.UUID
+		require.NoError(t, f.db.Get(&rootMachine, `SELECT machine_id FROM agent_tasks WHERE id=$1`, f.task.ID))
+		require.Equal(t, want, rootMachine)
+		again, err := f.repo.ReserveMachine(f.ctx, task, uuid.New())
+		require.NoError(t, err)
+		require.Equal(t, want, again.MachineID)
+	}
+}

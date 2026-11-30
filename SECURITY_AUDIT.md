@@ -803,15 +803,19 @@ and retained credentials.
 
 ### Built-in agents and the machine owner's trust domain
 
-Migration 217 removes per-attempt container isolation for built-in agents.
+Migration 217 allows autonomous built-in agents to share their owner’s developer terminal.
 Tasks select and retain machines by workspace and creator, including the
-owner for unattended automation and the approver for an approved run. Pipeline members use their root's machine. Manual machine
-access is owner-scoped. Existing run rows and custom CLI providers keep the
+owner for unattended automation and the approver for an approved run. The first member can place its root on a same-creator machine. Subsequent turns share that machine. Manual machine
+access is owner-scoped. Interactive runs, existing run rows and custom CLI providers use the
 container backend and its separate credential handoff.
 
-An agent-capable terminal has a writable root layer, passwordless sudo and
-Docker's default capabilities minus `NET_RAW`. The workspace terminal sudo
-switch governs terminal-only machines. Built-in attempts, the owner's shell
+Every developer terminal follows the workspace’s sudo policy. A terminal
+provisioned with sudo has a writable root layer, passwordless sudo and
+Docker's default capabilities minus `NET_RAW`. Start and placement recheck
+`allow_sudo`. Dispatch selects machine execution only for an autonomous
+built-in on a sudo-enabled agent terminal while the workspace allows sudo.
+With sudo disabled or an ineligible terminal, the agent runs in a per-run
+container with its existing sudo permissions. On a shared terminal the owner
 and other agents on the machine can read one another's files, process
 environments, sign-ins and raw output. They can change another checkout, log,
 exit receipt, live message, system binary or managed hook. These changes can

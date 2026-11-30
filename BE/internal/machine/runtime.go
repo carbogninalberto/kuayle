@@ -33,6 +33,8 @@ type AgentOutput func(stream string, data []byte) error
 // container startup (or on recovery of an executed container), before Output.
 // Any callback failing requires the runtime to stop the native process.
 type AgentObserver struct {
+	// PrepareCheckout stages the main worktree before the first machine exec claim.
+	PrepareCheckout func()
 	// PrepareInbox writes images referenced by the prompt before container startup.
 	PrepareInbox func(context.Context) error
 	Authorize    func() error
