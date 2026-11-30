@@ -67,3 +67,24 @@ test('pricing calculator recomputes list-price costs for the chosen team size', 
 	await expect(pricing.getByText('$1,319')).toBeVisible();
 	await expect(pricing.getByText(/Entry paid plans at list price for 10 people/)).toBeVisible();
 });
+
+test('the developer platform page renders its commands and the homepage grid links to it', async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.goto('/features/developer-platform');
+	await expect(page.getByRole('heading', { level: 1, name: 'Developer Platform' })).toBeVisible();
+	for (const name of ['The kuayle CLI', 'MCP server for coding agents', 'Webhooks']) {
+		await expect(page.getByRole('heading', { level: 2, name })).toBeVisible();
+	}
+	await expect(page.locator('pre', { hasText: 'curl -fsSL https://raw.githubusercontent.com/carbogninalberto/kuayle/main/CLI/install.sh | sh' })).toBeVisible();
+	await expect(page.locator('pre', { hasText: 'claude mcp add --transport http kuayle' })).toBeVisible();
+	await expect(page.locator('pre', { hasText: 'bearer_token_env_var = "KUAYLE_TOKEN"' })).toBeVisible();
+	await expect(page.getByText('issue.triaged', { exact: false }).first()).toBeVisible();
+
+	await page.goto('/');
+	const grid = page.locator('#features');
+	for (const name of ['Signed webhooks', 'kuayle CLI for people and agents', 'MCP server for coding agents']) {
+		await expect(grid.getByRole('link', { name })).toHaveAttribute('href', '/features/developer-platform');
+	}
+	await grid.getByRole('link', { name: 'Signed webhooks' }).click();
+	await expect(page).toHaveURL(/\/features\/developer-platform$/);
+});
