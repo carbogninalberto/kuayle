@@ -149,6 +149,9 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 		require.True(t, inspection.Container.State.Paused)
 	}
 	require.NoError(t, runtime.TerminateTerminal(ctx, machine, services, pausedTerminal))
+	live, err := runtime.HasLiveMachineContainers(ctx, machine.ID)
+	require.NoError(t, err)
+	require.True(t, live, "paused containers retain the reservation")
 	pausedInspection, err := runtime.client.ContainerInspect(ctx, developerContainerID(services), client.ContainerInspectOptions{})
 	require.NoError(t, err)
 	require.True(t, pausedInspection.Container.State.Paused, "terminal close must restore the paused state")
@@ -162,6 +165,9 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 
 	require.NoError(t, runtime.Stop(ctx, machine, services))
 	machine.Status = domain.DevMachineStatusStopped
+	live, err = runtime.HasLiveMachineContainers(ctx, machine.ID)
+	require.NoError(t, err)
+	require.False(t, live, "stopped containers with a workspace volume hold no CPU or memory")
 	require.NoError(t, runtime.Start(ctx, machine, services, secrets))
 	machine.Status = domain.DevMachineStatusRunning
 	for _, service := range services {

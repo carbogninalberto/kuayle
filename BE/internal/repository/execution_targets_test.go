@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"database/sql"
 	"testing"
 	"time"
 
@@ -35,7 +34,7 @@ func TestLocalManagerAndPlacementIgnoreOtherTarget(t *testing.T) {
 	require.Nil(t, got, "Docker observations cannot adopt a foreign machine")
 	host := HostCapacity{CPUMillis: 1000, MemoryMB: 2048, CPUOvercommit: 1}
 	foreign := &domain.DevMachine{ID: machine, Status: "running", Generation: 1, CPUMillis: 1000, MemoryMB: 2048}
-	require.ErrorIs(t, f.repository.ReserveMachineCapacity(f.ctx, foreign, host), sql.ErrNoRows)
+	require.ErrorIs(t, f.repository.ReserveMachineCapacity(f.ctx, foreign, host), ErrStaleAdmission)
 	got, err = f.repository.GetMachineInternal(f.ctx, local)
 	require.NoError(t, err)
 	require.Equal(t, domain.LocalExecutionTargetID, got.ExecutionTargetID.String())
@@ -135,6 +134,104 @@ func TestTargetAdmissionSurvivesConcurrentManagersAndRestart(t *testing.T) {
 	_, err = f.repository.SetMachineStateForOperation(f.ctx, first.id, 1, false, "stopped", nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, reserve(second.id))
+}
+
+func TestTargetAdmissionDetectsSupersededMachine(t *testing.T) {
+	f := newMachineShareFixture(t)
+	host := HostCapacity{CPUMillis: 1000, MemoryMB: 2048, CPUOvercommit: 1}
+	for _, change := range []string{"generation=generation+1", "status='stopping'"} {
+		id := f.insertMachine(t, "queued", "running")
+		machine, err := f.repository.GetMachineInternal(f.ctx, id)
+		require.NoError(t, err)
+		f.exec(t, "UPDATE dev_machines SET "+change+" WHERE id=$1", id)
+		err = f.repository.ReserveMachineCapacity(f.ctx, machine, host)
+		require.ErrorIs(t, err, ErrStaleAdmission)
+		current, err := f.repository.GetMachineInternal(f.ctx, id)
+		require.NoError(t, err)
+		require.False(t, current.HasCapacityReservation())
+	}
+}
+
+func TestExpiredMachineWithStrandedCapacityIsReconciled(t *testing.T) {
+	f := newMachineShareFixture(t)
+	id := f.insertMachine(t, "expired", "running")
+	f.exec(t, "UPDATE dev_machines SET reserved_memory_mb=memory_mb WHERE id=$1", id)
+	machines, err := f.repository.ListRuntimeMachines(f.ctx, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, machines, 1)
+	require.Equal(t, id, machines[0].ID)
+}
+
+func TestFailedMachineRecoveryOwnsItsReservationAcrossManagerHandover(t *testing.T) {
+	f := newMachineShareFixture(t)
+	id := f.insertMachine(t, "failed", "running")
+	f.exec(t, "UPDATE dev_machines SET reserved_memory_mb=memory_mb WHERE id=$1", id)
+	failed, err := f.repository.GetMachineInternal(f.ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, f.repository.QueueFailedMachineRecovery(f.ctx, failed))
+	other := NewDevMachineRepository(f.db)
+	require.NoError(t, other.QueueFailedMachineRecovery(f.ctx, failed))
+	ops, err := other.LeaseOperations(f.ctx, "recovery", 2, time.Minute)
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	require.Equal(t, domain.DevMachineOpStart, ops[0].Action)
+	require.Equal(t, failed.Generation, ops[0].Generation)
+	// An idle-Docker observation made before the lease cannot release its claim.
+	require.NoError(t, f.repository.ReleaseMachineReservation(f.ctx, failed))
+	current, err := f.repository.GetMachineInternal(f.ctx, id)
+	require.NoError(t, err)
+	require.True(t, current.HasCapacityReservation())
+	_, err = other.FailOperation(f.ctx, ops[0].ID, "recovery", "start_failed", "image unavailable", false)
+	require.NoError(t, err)
+	require.NoError(t, f.repository.ReleaseMachineReservation(f.ctx, current))
+	// A new failure can be retried, but an observed stop supersedes the retry.
+	current, err = other.GetMachineInternal(f.ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, other.QueueFailedMachineRecovery(f.ctx, current))
+	ops, err = other.LeaseOperations(f.ctx, "recovery", 1, time.Minute)
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	require.NoError(t, other.CompleteOperation(f.ctx, ops[0].ID, "recovery"))
+	f.exec(t, "UPDATE dev_machines SET generation=generation+1,desired_status='stopped' WHERE id=$1", id)
+	require.NoError(t, other.QueueFailedMachineRecovery(f.ctx, current))
+	ops, err = other.LeaseOperations(f.ctx, "recovery", 1, time.Minute)
+	require.NoError(t, err)
+	require.Empty(t, ops)
+}
+
+func TestReleaseMachineReservationPreservesLifecycleAndAdmitsWaitingMachine(t *testing.T) {
+	for _, status := range []domain.DevMachineStatus{"failed", "expired", "stopped"} {
+		t.Run(string(status), func(t *testing.T) {
+			f := newMachineShareFixture(t)
+			id := f.insertMachine(t, status, status)
+			f.exec(t, `UPDATE dev_machines SET reserved_cpu_millis=cpu_millis,reserved_memory_mb=memory_mb,
+				stopped_at=now()-interval '2 days',last_error_message='original reason' WHERE id=$1`, id)
+			waiting, err := f.repository.GetMachineInternal(f.ctx, f.insertMachine(t, "queued", "running"))
+			require.NoError(t, err)
+			host := HostCapacity{CPUMillis: 1000, MemoryMB: 2048, CPUOvercommit: 1}
+			var wait *CapacityWaitError
+			require.ErrorAs(t, f.repository.ReserveMachineCapacity(f.ctx, waiting, host), &wait)
+			before, err := f.repository.GetMachineInternal(f.ctx, id)
+			require.NoError(t, err)
+			stale := *before
+			stale.Generation--
+			require.NoError(t, f.repository.ReleaseMachineReservation(f.ctx, &stale))
+			require.ErrorAs(t, f.repository.ReserveMachineCapacity(f.ctx, waiting, host), &wait)
+			if status == domain.DevMachineStatusFailed {
+				volume := "discovered-workspace"
+				before.WorkspaceVolumeName = &volume
+			}
+			require.NoError(t, f.repository.ReleaseMachineReservation(f.ctx, before))
+			after, err := f.repository.GetMachineInternal(f.ctx, id)
+			require.NoError(t, err)
+			require.False(t, after.HasCapacityReservation())
+			require.Equal(t, before.StoppedAt, after.StoppedAt)
+			require.Equal(t, before.LastErrorMessage, after.LastErrorMessage)
+			require.Equal(t, before.WorkspaceVolumeName, after.WorkspaceVolumeName)
+			require.Equal(t, before.Status, after.Status)
+			require.NoError(t, f.repository.ReserveMachineCapacity(f.ctx, waiting, host))
+		})
+	}
 }
 
 func TestTargetCapacityDuringLiveResize(t *testing.T) {

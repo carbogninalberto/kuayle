@@ -662,7 +662,7 @@ func (r *DevMachineRepository) ListRuntimeMachines(ctx context.Context, limit, o
 		WHERE execution_target_id=$3 AND (status IN ('spawning','running','paused','stopping','tearing_down','failed')
 		OR (desired_status='running' AND status NOT IN ('destroyed','tearing_down','expired'))
 		OR (status='expired' AND desired_status IN ('stopped','destroyed'))
-        OR (status='stopped' AND desired_status='stopped' AND (reserved_cpu_millis>0 OR reserved_memory_mb>0)))
+		OR ((status='expired' OR (status='stopped' AND desired_status='stopped')) AND (reserved_cpu_millis>0 OR reserved_memory_mb>0)))
 		AND NOT EXISTS (SELECT 1 FROM dev_machine_operations o WHERE o.machine_id=dev_machines.id
 			AND o.status IN ('pending','leased'))
 		ORDER BY updated_at, id LIMIT $1 OFFSET $2`, limit, offset, r.managerTargetID)

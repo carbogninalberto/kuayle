@@ -13,10 +13,15 @@ import (
 
 type resizeStoreFake struct {
 	*capacityStoreFake
-	finished      []bool
-	finishFailure *string
-	limits        []string
-	failRetryable *bool
+	restoreCapacityErr error
+	finished           []bool
+	finishFailure      *string
+	limits             []string
+	failRetryable      *bool
+}
+
+func (f *resizeStoreFake) RestoreResizeCapacity(context.Context, *domain.DevMachine) error {
+	return f.restoreCapacityErr
 }
 
 func (f *resizeStoreFake) FinishResize(_ context.Context, _ uuid.UUID, applied bool, failure *string) error {
@@ -136,4 +141,16 @@ func TestResizeAppliesAfterNewerLifecycleGeneration(t *testing.T) {
 	processResize(manager, machine, 4)
 	require.Len(t, runtime.updates, 1, "a stale generation does not drop a requested size")
 	require.Equal(t, []bool{true}, store.finished)
+}
+
+func TestResizeReportsDockerFailureWhenRecordingRestorationFails(t *testing.T) {
+	machine := pendingResizeMachine(domain.DevMachineStatusRunning, 4000, 8192, 20)
+	manager, store, runtime := newResizeManager(machine, HostResources{CPUMillis: 16000, MemoryMB: 65536})
+	runtime.updateErr = errors.New("memory limit below current usage")
+	store.restoreCapacityErr = errors.New("reservation write failed")
+	processResize(manager, machine, 4)
+	require.Len(t, runtime.updates, 2)
+	require.Equal(t, "resize_failed", store.failedOperationCode)
+	require.NotNil(t, store.finishFailure)
+	require.Contains(t, *store.finishFailure, runtime.updateErr.Error())
 }

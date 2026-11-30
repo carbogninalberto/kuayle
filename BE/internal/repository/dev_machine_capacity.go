@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/kuayle/kuayle-backend/internal/domain"
@@ -16,6 +17,8 @@ type HostCapacity struct {
 	CPUOvercommit                       float64
 	MaxCPUMillis, MaxMemoryMB           *int
 }
+
+var ErrStaleAdmission = errors.New("machine changed before host admission")
 
 type CapacityWaitError struct{ Message string }
 
@@ -73,6 +76,9 @@ func (r *DevMachineRepository) ReserveMachineCapacity(ctx context.Context, machi
 	err = tx.QueryRowContext(ctx, `SELECT `+allocation+` FROM dev_machines
         WHERE id=$1 AND execution_target_id=$4 AND generation=$2 AND status=$3 FOR NO KEY UPDATE`,
 		machine.ID, machine.Generation, machine.Status, r.managerTargetID).Scan(&usage.OwnCPU, &usage.OwnMemory)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStaleAdmission
+	}
 	if err != nil {
 		return err
 	}
@@ -93,6 +99,37 @@ func (r *DevMachineRepository) ReserveMachineCapacity(ctx context.Context, machi
 		return err
 	}
 	return tx.Commit()
+}
+
+// ReleaseMachineReservation clears an idle claim observed by reconciliation.
+// A new lifecycle request or an active operation owns any subsequent claim.
+func (r *DevMachineRepository) ReleaseMachineReservation(ctx context.Context, machine *domain.DevMachine) error {
+	set := "reserved_cpu_millis=0,reserved_memory_mb=0"
+	args := []any{machine.ID, r.managerTargetID, machine.Generation, machine.Status, machine.DesiredStatus, machine.UpdatedAt}
+	if machine.Status != domain.DevMachineStatusStopped && (machine.DockerNetworkName != nil || machine.WorkspaceVolumeName != nil) {
+		set += ",docker_network_name=COALESCE(docker_network_name,$7),workspace_volume_name=COALESCE(workspace_volume_name,$8)"
+		args = append(args, machine.DockerNetworkName, machine.WorkspaceVolumeName)
+	}
+	_, err := r.db.ExecContext(ctx, `UPDATE dev_machines SET `+set+`
+		WHERE id=$1 AND execution_target_id=$2 AND generation=$3 AND status=$4 AND desired_status=$5 AND updated_at=$6
+		AND (status IN ('failed','expired') OR (status='stopped' AND desired_status='stopped'))
+		AND (reserved_cpu_millis>0 OR reserved_memory_mb>0)
+		AND NOT EXISTS (SELECT 1 FROM dev_machine_operations WHERE machine_id=$1 AND status IN ('pending','leased'))`, args...)
+	return err
+}
+
+// Retry an already desired start under a lease. Keep the user's generation
+// and create at most one recovery operation for this failed state.
+func (r *DevMachineRepository) QueueFailedMachineRecovery(ctx context.Context, machine *domain.DevMachine) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO dev_machine_operations
+		(machine_id,workspace_id,action,generation,idempotency_key,max_attempts)
+		SELECT id,workspace_id,'start',generation,$4,1 FROM dev_machines
+		WHERE id=$1 AND execution_target_id=$2 AND generation=$3 AND updated_at=$5 AND status='failed' AND desired_status='running'
+		AND delete_requested_at IS NULL AND NOT EXISTS (
+			SELECT 1 FROM dev_machine_operations WHERE machine_id=$1 AND status IN ('pending','leased'))
+		ON CONFLICT (machine_id,idempotency_key) DO NOTHING`, machine.ID, r.managerTargetID, machine.Generation,
+		fmt.Sprintf("runtime-recovery:%d:%d", machine.Generation, machine.UpdatedAt.UnixMicro()), machine.UpdatedAt)
+	return err
 }
 
 // RestoreResizeCapacity follows confirmed restoration of the old Docker limits.

@@ -29,6 +29,8 @@ type ManagerStore interface {
 	CompleteManualCheck(context.Context, domain.DevMachineOperation, int) error
 	CreateManualCheckOutput(context.Context, domain.DevMachineOperation, *domain.DevMachineLogChunk) error
 	ReserveMachineCapacity(context.Context, *domain.DevMachine, repository.HostCapacity) error
+	ReleaseMachineReservation(context.Context, *domain.DevMachine) error
+	QueueFailedMachineRecovery(context.Context, *domain.DevMachine) error
 	RestoreResizeCapacity(context.Context, *domain.DevMachine) error
 	RecordNativeSession(context.Context, uuid.UUID, string) error
 	SaveValidationArtifacts(context.Context, domain.DevMachineOperation, []domain.ValidationArtifact) error
@@ -565,6 +567,14 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 		}
 		return
 	}
+	if operation.Action == domain.DevMachineOpResize && errors.Is(err, repository.ErrStaleAdmission) {
+		// A resize outlives lifecycle changes. Re-read the pending size and
+		// machine state on the next lease without spending an attempt.
+		if deferErr := m.store.DeferOperation(finalCtx, operation.ID, m.owner, "machine_changed", err.Error(), 0); deferErr != nil {
+			log.WithFields(fields).WithError(deferErr).Error("failed to requeue resize after machine changed")
+		}
+		return
+	}
 	var waitErr *repository.CapacityWaitError
 	if errors.As(err, &waitErr) {
 		if deferErr := m.store.DeferOperation(finalCtx, operation.ID, m.owner, "host_capacity_wait", waitErr.Message, capacityRetryDelay); deferErr != nil {
@@ -967,6 +977,9 @@ func (m *Manager) start(ctx context.Context, machine *domain.DevMachine, service
 		}
 	}
 	if err := m.admit(ctx, machine); err != nil {
+		if errors.Is(err, repository.ErrStaleAdmission) {
+			return nil
+		}
 		return err
 	}
 	if provision {
@@ -2098,6 +2111,17 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 		}).Warn("host disk free-space floor breached; stopping dev machine")
 		return
 	}
+	terminal := machine.Status == domain.DevMachineStatusFailed || machine.Status == domain.DevMachineStatusExpired
+	if terminal && machine.DesiredStatus != domain.DevMachineStatusStopped && machine.DesiredStatus != domain.DevMachineStatusDestroyed {
+		idle, err := m.reconcileTerminalReservation(ctx, machine, services)
+		if err != nil {
+			log.WithField("machine_id", machine.ID).WithError(err).Warn("could not reconcile machine reservation")
+			return
+		}
+		if idle || machine.Status == domain.DevMachineStatusExpired {
+			return
+		}
+	}
 	if machine.Status != machine.DesiredStatus || (machine.DesiredStatus == domain.DevMachineStatusStopped && machine.HasCapacityReservation()) {
 		switch machine.DesiredStatus {
 		case domain.DevMachineStatusDestroyed:
@@ -2120,6 +2144,12 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 		case domain.DevMachineStatusStopped:
 			if err := m.runtime.Stop(ctx, machine, services); err != nil {
 				log.WithField("machine_id", machine.ID).WithError(err).Warn("stop reconciliation failed")
+				return
+			}
+			if machine.Status == domain.DevMachineStatusStopped {
+				if err := m.store.ReleaseMachineReservation(ctx, machine); err != nil {
+					log.WithField("machine_id", machine.ID).WithError(err).Warn("could not release stopped machine reservation")
+				}
 				return
 			}
 			for _, service := range services {
@@ -2157,6 +2187,14 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 			return
 		}
 		if !runtimeReady(inspection, services) {
+			if machine.Status == domain.DevMachineStatusFailed {
+				// Take the next claim under a lease so another reconciliation
+				// cannot release it while Docker is provisioning the machine.
+				if err := m.store.QueueFailedMachineRecovery(ctx, machine); err != nil {
+					log.WithField("machine_id", machine.ID).WithError(err).Warn("could not queue failed machine recovery")
+				}
+				return
+			}
 			runtimeServices := make([]domain.DevMachineService, 0, len(services))
 			for _, service := range services {
 				if service.ServiceType != "agent" {
@@ -2169,7 +2207,16 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 				return
 			}
 			if err := m.admit(ctx, machine); err != nil {
-				log.WithField("machine_id", machine.ID).WithError(err).Debug("runtime recovery admission deferred")
+				var wait *repository.CapacityWaitError
+				entry := log.WithField("machine_id", machine.ID)
+				if errors.As(err, &wait) {
+					if eventErr := m.createEvent(ctx, machine, nil, "lifecycle", "host_capacity_wait", map[string]string{"message": wait.Message}); eventErr != nil {
+						entry.WithError(eventErr).Warn("could not record runtime recovery capacity wait")
+					}
+					entry.WithError(wait).Info("runtime recovery waiting for host capacity")
+				} else if !errors.Is(err, repository.ErrStaleAdmission) {
+					entry.WithError(err).Warn("runtime recovery admission failed")
+				}
 				return
 			}
 			networkName, volumeName, containers, spawnErr := m.runtime.Spawn(ctx, machine, runtimeServices, secrets)

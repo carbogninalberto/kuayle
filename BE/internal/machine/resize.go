@@ -42,8 +42,8 @@ func (m *Manager) resize(ctx context.Context, machine *domain.DevMachine) error 
 		if restoreErr := m.runtime.UpdateResources(ctx, machine); restoreErr != nil {
 			log.WithField("machine_id", machine.ID).WithError(restoreErr).Warn("restoring container limits after a failed resize failed")
 		} else if machine.Status != domain.DevMachineStatusStopped {
-			if err := m.store.RestoreResizeCapacity(ctx, machine); err != nil {
-				return fmt.Errorf("record restored resize limits: %w", err)
+			if restoreErr := m.store.RestoreResizeCapacity(ctx, machine); restoreErr != nil {
+				log.WithField("machine_id", machine.ID).WithError(restoreErr).Warn("could not record restored resize limits")
 			}
 		}
 		return fmt.Errorf("resize_failed: %w", err)

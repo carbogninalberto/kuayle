@@ -2,7 +2,6 @@ package machine
 
 import (
 	"context"
-
 	"time"
 
 	"github.com/kuayle/kuayle-backend/internal/domain"
@@ -52,8 +51,43 @@ func (m *Manager) admit(ctx context.Context, machine *domain.DevMachine) error {
 	if err != nil {
 		return err
 	}
+	if host.CPUMillis <= 0 || host.MemoryMB <= 0 {
+		return nil
+	}
 	return m.store.ReserveMachineCapacity(ctx, machine, repository.HostCapacity{
 		CPUMillis: host.CPUMillis, MemoryMB: host.MemoryMB,
 		ReservedCPUMillis: m.capacity.ReservedCPUMillis, ReservedMemoryMB: m.capacity.ReservedMemoryMB, CPUOvercommit: m.capacity.CPUOvercommit,
 	})
+}
+
+// Return idle when reconciliation should leave this failed/expired runtime
+// alone for this pass. A pause of missing containers must not create a live
+// allocation, even after a previous pass released the reservation.
+func (m *Manager) reconcileTerminalReservation(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService) (idle bool, err error) {
+	if !machine.HasCapacityReservation() && machine.DesiredStatus != domain.DevMachineStatusPaused {
+		return false, nil
+	}
+	live, err := m.runtime.HasLiveMachineContainers(ctx, machine.ID)
+	if err != nil || live {
+		return false, err
+	}
+	if !machine.HasCapacityReservation() {
+		return true, nil
+	}
+	// A failed provision may have created storage before recording its name.
+	// Keep surviving runtime names so a later delete still goes through teardown.
+	observed := *machine
+	if machine.WorkspaceVolumeName == nil && machine.DockerNetworkName == nil {
+		inspection, err := m.runtime.Inspect(ctx, machine, services)
+		if err != nil {
+			return true, err
+		}
+		if inspection.NetworkExists {
+			observed.DockerNetworkName = &inspection.NetworkName
+		}
+		if inspection.VolumeExists {
+			observed.WorkspaceVolumeName = &inspection.VolumeName
+		}
+	}
+	return true, m.store.ReleaseMachineReservation(ctx, &observed)
 }

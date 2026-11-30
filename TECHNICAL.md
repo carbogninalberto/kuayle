@@ -864,7 +864,11 @@ PostgreSQL serializes admissions on the execution target row. Each machine store
 its reserved CPU and memory before Docker work begins. Admission counts the greater
 of its live and reserved size for each resource, including during a live resize.
 An interrupted start or resize keeps its claim through manager handover. A confirmed
-stop or teardown releases it. A queued capacity wait holds no new resources.
+stop or teardown releases it. Reconciliation also releases stranded claims on failed
+or expired machines after Docker confirms they have no live containers. A failed
+machine that still needs provisioning reacquires capacity under a start lease.
+A queued capacity wait holds no new resources. Runtime recovery records a
+`host_capacity_wait` activity event when admission defers an unleased recovery.
 The local target inherits the existing host reserves by default. A target ceiling
 caps the allocatable amount after reserves and CPU overcommit. The manager preserves
 the existing admission behavior when Docker reports an unknown host size.
