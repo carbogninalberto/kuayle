@@ -1,6 +1,5 @@
 import type { TaskMessage } from '$lib/api/agent-tasks';
 import type { RunUsage } from '$lib/types/dev-machine';
-import type { TimelineStep } from './agent-timeline';
 
 // A task's thread as one line per event (KUA-286): a role's turn (or a
 // graph workflow's agent step) is one line that says who, what it ended
@@ -85,43 +84,4 @@ export function threadRoles<T>(rows: readonly T[], roles: (row: T) => readonly s
 	const seen = new Set<string>();
 	for (const row of rows) for (const role of roles(row)) if (role) seen.add(role);
 	return [...seen];
-}
-
-/** A graph workflow's step on the thread's rows, or Kuayle's steps in a row folded. */
-export type StepRow =
-	| { type: 'step'; key: string; step: TimelineStep; role: string; decision: boolean }
-	| { type: 'fold'; key: string; steps: TimelineStep[]; role: ''; decision: false };
-
-/**
- * A graph workflow's steps (or a task's attempts) as rows. An agent step is
- * a turn of its role; a review's verdict and a person's approval are
- * decisions. Steps Kuayle ran one after another (publish, a check, a merge)
- * fold into one row; a decision and the step the task is on stay rows of
- * their own.
- */
-export function stepThread(steps: readonly TimelineStep[], roleOf: (step: TimelineStep) => string | undefined): StepRow[] {
-	const rows: StepRow[] = [];
-	let run: TimelineStep[] = [];
-	const flush = () => {
-		if (run.length > 1) rows.push({ type: 'fold', key: `fold-${run[0].anchor}`, steps: run, role: '', decision: false });
-		else if (run.length) rows.push({ type: 'step', key: run[0].anchor, step: run[0], role: '', decision: false });
-		run = [];
-	};
-	for (const step of steps) {
-		const decision = step.nodeType === 'approval' || !!step.reviewTaskId || step.status === 'changes';
-		if (step.kind === 'row' && !decision && !step.current) {
-			run.push(step);
-			continue;
-		}
-		flush();
-		rows.push({
-			type: 'step',
-			key: step.anchor,
-			step,
-			role: step.kind === 'agent' ? (roleOf(step) ?? '') : '',
-			decision
-		});
-	}
-	flush();
-	return rows;
 }

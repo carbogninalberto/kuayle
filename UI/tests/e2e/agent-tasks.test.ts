@@ -58,8 +58,7 @@ async function fixture(page: Page) {
 		resumes: [] as string[],
 		pauses: [] as string[],
 		// The newest version of the task's workflow, and what moving to it would do.
-		workflowSwitch: { from_version: 1, to_version: 1, refused: 'no_newer_version' } as Record<string, unknown>,
-		switches: 0,
+
 		signInFound: false,
 		tokenSaves: [] as any[],
 		sessions: [] as any[],
@@ -249,19 +248,6 @@ async function fixture(page: Page) {
 			}
 			if (state.workflowView && path.endsWith('/agent-tasks/task-1/workflow'))
 				return route.fulfill({ json: state.workflowView });
-			if (path.endsWith('/workflow/switch')) {
-				if (req.method() === 'GET') return route.fulfill({ json: state.workflowSwitch });
-				if (state.workflowSwitch.refused)
-					return route.fulfill({
-						status: 409,
-						json: { error: { code: 'WORKFLOW_SWITCH_REFUSED', message: String(state.workflowSwitch.refused) } }
-					});
-				state.switches++;
-				state.task = { ...state.task, workflow_version_id: 'version-2', updated_at: new Date().toISOString() };
-				const moved = state.workflowSwitch;
-				state.workflowSwitch = { from_version: 2, to_version: 2, refused: 'no_newer_version' };
-				return route.fulfill({ json: { switch: moved, task: state.task } });
-			}
 			if (path.endsWith('/pause')) {
 				const mode = req.postDataJSON().mode;
 				state.pauses.push(mode);
@@ -310,14 +296,7 @@ async function fixture(page: Page) {
 			if (path.endsWith('/accept')) {
 				state.accepts.push(req.postDataJSON());
 				if (state.acceptError) return route.fulfill(state.acceptError);
-				// At the ship approval accepting approves it: Kuayle merges first.
-				state.task = state.workflowView?.ship_merge
-					? {
-							...state.task,
-							reason: 'Workflow · Ready to ship: approved; Kuayle is merging pull request #12 once every check passes',
-							updated_at: new Date(Date.parse(state.task.updated_at) + 1000).toISOString()
-						}
-					: { ...state.task, state: 'completed', reason: 'Accepted in Kuayle by Owner' };
+				state.task = { ...state.task, state: 'completed', reason: 'Accepted in Kuayle by Owner' };
 				return route.fulfill({ json: state.task });
 			}
 			if (path.endsWith('/retry')) {
@@ -834,92 +813,10 @@ test('opens the recorded pull request only after publication succeeds', async ({
 	expect(state.creates).toHaveLength(1);
 });
 
-// KUA-130: a task stays on the version of its workflow it started on. When
-// there is a newer one, its creator moves the task to it from the task menu:
-// after pausing when the agent is working, and never when the newer version
-// lost the step the task is on.
-test('moves a paused task to the newest version of its workflow', async ({ page }) => {
-	const { state, emit } = await fixture(page);
-	await page.goto('/test/assistant?conversation=chat-1');
-	await delegate(page);
-	const tasks = page.getByRole('region', { name: 'Coding tasks' });
-	const item = () => page.getByRole('menuitem', { name: 'Move to workflow version 2', exact: true });
-	const dialog = page.getByRole('alertdialog', { name: 'Move to version 2 of the workflow?' });
-
-	// Nothing newer: nothing is offered.
-	state.task = {
-		...state.task,
-		state: 'running',
-		reason: 'Workflow · Start → Implementer',
-		workflow_version_id: 'version-1',
-		workflow_node: 'implement',
-		workflow_status: 'running'
-	};
-	emit('task.state_changed', state.task);
-	await expect(tasks.getByText('Running', { exact: true })).toBeVisible();
-	await openTaskMenu(page);
-	await expect(page.getByRole('menuitem', { name: 'Cancel task', exact: true })).toBeVisible();
-	await expect(item()).toHaveCount(0);
-	await page.keyboard.press('Escape');
-
-	// A newer version while the agent works: the task has to be paused first.
-	state.workflowSwitch = { from_version: 1, to_version: 2, refused: 'not_at_rest' };
-	state.task = { ...state.task, updated_at: new Date(Date.parse(state.task.updated_at) + 1000).toISOString(), workflow_status: 'running', reason: 'Workflow · Implementer' };
-	await page.reload();
-	await openTaskMenu(page);
-	await item().click();
-	await expect(dialog).toContainText('Pause the task first');
-	await expect(dialog.getByRole('button', { name: 'Move', exact: true })).toHaveCount(0);
-	await dialog.getByRole('button', { name: 'Close' }).click();
-	expect(state.switches).toBe(0);
-
-	// Paused: it says where the task continues, and moves it.
-	state.workflowSwitch = { from_version: 1, to_version: 2, node: 'implement', node_label: 'Build it' };
-	await openTaskMenu(page);
-	await page.getByRole('menuitem', { name: 'Pause', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Pause now', exact: true }).click();
-	await expect(tasks.getByText('Paused', { exact: true })).toBeVisible();
-	await openTaskMenu(page);
-	await item().click();
-	await expect(dialog).toContainText('The task continues from “Build it”');
-	await dialog.getByRole('button', { name: 'Move', exact: true }).click();
-	await expect(dialog).toBeHidden();
-	await expect.poll(() => state.switches).toBe(1);
-	// It is on the newest version now, still paused, and nothing more is offered.
-	await expect(tasks.getByText('Paused', { exact: true })).toBeVisible();
-	await openTaskMenu(page);
-	await expect(page.getByRole('menuitem', { name: 'Cancel task', exact: true })).toBeVisible();
-	await expect(page.getByRole('menuitem', { name: /Move to workflow version/ })).toHaveCount(0);
-	await page.keyboard.press('Escape');
-});
-
-test('a task whose step the newest version lost stays on its version and says why', async ({ page }) => {
-	const { state } = await fixture(page);
-	state.workflowSwitch = { from_version: 1, to_version: 3, refused: 'step_removed' };
-	await page.goto('/test/assistant?conversation=chat-1');
-	await delegate(page);
-	state.task = {
-		...state.task,
-		state: 'awaiting_review',
-		reason: 'Workflow · waiting for approval',
-		workflow_version_id: 'version-1',
-		workflow_node: 'ship',
-		workflow_status: 'waiting'
-	};
-	await page.reload();
-	await openTaskMenu(page);
-	await page.getByRole('menuitem', { name: 'Move to workflow version 3', exact: true }).click();
-	const dialog = page.getByRole('alertdialog', { name: 'Move to version 3 of the workflow?' });
-	await expect(dialog).toContainText('Version 3 no longer has the step this task is on, so it stays on version 1.');
-	await expect(dialog.getByRole('button', { name: 'Move', exact: true })).toHaveCount(0);
-	expect(state.switches).toBe(0);
-});
-
 // KUA-291: a task on a pipeline stays on the version it started on, so it is
 // offered no move and the server is not even asked about one.
 test('a task on a pipeline is offered no move to another version or workflow', async ({ page }) => {
 	const { state } = await fixture(page);
-	state.workflowSwitch = { from_version: 1, to_version: 3, node: 'implement', node_label: 'Implement' };
 	const asked: string[] = [];
 	page.on('request', (request) => {
 		if (request.url().includes('/workflow/switch')) asked.push(request.url());
@@ -943,137 +840,6 @@ test('a task on a pipeline is offered no move to another version or workflow', a
 	expect(asked).toEqual([]);
 });
 
-test('continues a paused task on a chosen workflow step after reviewing the plan', async ({ page }) => {
-	const { state } = await fixture(page);
-	const at = new Date().toISOString();
-	await page.setViewportSize({ width: 1440, height: 900 });
-	const node = { id: 'repair', label: 'Repair checks', type: 'agent', position: { x: 0, y: 0 } };
-	const graph = { nodes: [node], edges: [], budget: { max_iterations: 5, max_minutes: 45 } };
-	const originalStep = { sequence: 1, node_id: 'implement', node_type: 'agent', visit: 1, entered_at: new Date(Date.now() - 30 * 60_000).toISOString() };
-	state.task = {
-		id: 'task-1', workspace_id: 'workspace-1', conversation_id: 'chat-1', creator_id: 'user-1',
-		issue_id: 'issue-1', team_id: 'team-1', state: 'blocked', reason: 'Paused', generation: 1,
-		kind: 'implement', prompt: 'Repair the release', provider: 'codex', run_id: 'run-1', checkout_id: 'checkout-1',
-		created_at: originalStep.entered_at, updated_at: at, workflow_paused_at: at, workflow_status: 'running',
-		workflow_version_id: 'version-1', workflow_node: 'implement'
-	};
-	state.workflowView = {
-		workflow_id: 'source', version: 1, name: 'Implementation',
-		graph: { nodes: [{ ...node, id: 'implement', label: 'Implement' }], edges: [], budget: {} },
-		node: 'implement', sequence: 1, visits: { implement: 1 }, iterations: 1,
-		profiles: [], steps: [originalStep], pauses: [], task_state: 'blocked', status: 'running'
-	};
-	await page.route('**/api/workspaces/test/workflows', (route) => route.fulfill({ json: {
-		workflows: [
-			{ id: 'source', name: 'Implementation', latest_version: 1, graph },
-			{ id: 'target', name: 'Release repair', latest_version: 3, graph },
-			{ id: 'archived', name: 'Archived', latest_version: 1, archived: true, graph }
-		]
-	} }));
-	const switches: unknown[] = [];
-	let refusal: string | null = 'step_missing';
-	await page.route('**/agent-tasks/task-1/workflow/switch*', async (route) => {
-		const request = route.request();
-		const query = new URL(request.url()).searchParams;
-		const continuation = {
-			from_workflow_name: 'Implementation', to_workflow_name: 'Release repair', to_version_id: 'version-3',
-			node_type: 'agent', budget: graph.budget, resets: ['visits', 'iterations', 'budget_extensions', 'time_budget'],
-			carries: ['task', 'machine', 'worktree', 'checkout', 'branch', 'pull_request'], time_spent_seconds: 1800
-		};
-		const plan = { from_version: 1, to_version: 3, node: node.id, node_label: node.label, continuation };
-		if (request.method() === 'GET') {
-			if (!query.has('workflow_id')) return route.fulfill({ json: state.workflowSwitch });
-			expect(Object.fromEntries(query)).toEqual({ workflow_id: 'target', node: 'repair' });
-			return route.fulfill({ json: refusal ? { refused: refusal } : plan });
-		}
-		switches.push(request.postDataJSON());
-		state.task = { ...state.task, state: 'awaiting_review', workflow_status: 'entering', reason: 'Workflow · Continue on Repair checks',
-			workflow_paused_at: null, workflow_node: 'repair',
-			workflow_version_id: 'version-3', updated_at: new Date().toISOString() };
-		state.workflowView = {
-			...state.workflowView, workflow_id: 'target', version: 3, name: 'Release repair', graph, task_state: 'awaiting_review',
-			status: 'entering', node: 'repair', sequence: 2, visits: { repair: 1 }, iterations: 0,
-			steps: [
-				{ ...originalStep, outcome: 'workflow_switched', finished_at: at },
-				{ sequence: 2, node_id: 'repair', node_type: 'agent', visit: 1, entered_at: at }
-			],
-			pauses: [{ action: 'workflow_switched', sequence: 2, from_version: 1, to_version: 3,
-				to_workflow_name: 'Release repair', to_node_label: 'Repair checks', at }]
-		};
-		return route.fulfill({ json: { switch: plan, task: state.task } });
-	});
-	await page.goto('/test/assistant?conversation=chat-1');
-	await showAgents(page);
-	const open = async () => {
-		await openTaskMenu(page);
-		await page.getByRole('menuitem', { name: 'Continue on another workflow…' }).click();
-	};
-	const dialog = page.getByRole('dialog', { name: 'Continue on another workflow' });
-	const confirm = dialog.getByRole('button', { name: 'Continue task' });
-	const select = async () => {
-		await dialog.getByRole('combobox', { name: 'Workflow' }).click();
-		await expect(page.getByRole('option', { name: /Implementation|Archived/ })).toHaveCount(0);
-		await page.getByRole('option', { name: 'Release repair' }).click();
-		await dialog.getByRole('combobox', { name: 'Step' }).focus();
-		await page.keyboard.press('ArrowDown');
-		await page.getByRole('option', { name: 'Repair checks' }).click();
-	};
-	await open();
-	await expect(confirm).toBeDisabled();
-	await select();
-	await expect(dialog.getByRole('alert')).toContainText('The selected step no longer exists');
-	await expect(confirm).toBeDisabled();
-	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'More actions', exact: true })).toBeFocused();
-	// A destination of the other kind (a pipeline saved meanwhile) says so (KUA-291).
-	refusal = 'workflow_kind';
-	await open();
-	await select();
-	await expect(dialog.getByRole('alert')).toContainText('A task never moves between a graph workflow and a pipeline.');
-	await expect(confirm).toBeDisabled();
-	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-	refusal = null;
-	await open();
-	await select();
-	await expect(dialog).toContainText('Release repair');
-	await expect(dialog).toContainText('Repair checks');
-	await expect(dialog).toContainText('existing pull request');
-	await expect(dialog).toContainText(/Maximum minutes\s*45/);
-	await expect(dialog).toContainText('30m');
-	expect(switches).toHaveLength(0);
-	if (process.env.KUAYLE_SWITCH_SCREENSHOT) await page.screenshot({ path: process.env.KUAYLE_SWITCH_SCREENSHOT });
-	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await page.setViewportSize({ width: 390, height: 720 });
-	await showAgents(page);
-	await open();
-	await select();
-	await expect(confirm).toBeEnabled();
-	await expect(confirm).toBeInViewport();
-	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.reload();
-	await showAgents(page);
-	await open();
-	await select();
-	await confirm.click();
-	await expect(dialog).toBeHidden();
-	expect(switches).toEqual([{ workflow_id: 'target', node: 'repair', expected_version_id: 'version-3' }]);
-	const tasks = page.getByRole('region', { name: 'Coding tasks' });
-	await expect(tasks.getByText('Queued', { exact: true })).toBeVisible();
-	const fullPath = tasks.getByRole('button', { name: 'Full path' });
-	await expect(fullPath).toBeVisible();
-	await fullPath.click();
-	await expect(tasks.getByText('Continued on Release repair (version 3) at Repair checks')).toBeVisible();
-	if (process.env.KUAYLE_SWITCH_SCREENSHOT) {
-		await page.mouse.move(0, 0);
-		await expect(page.getByRole('tooltip')).toHaveCount(0);
-		await tasks.screenshot({ path: process.env.KUAYLE_SWITCH_SCREENSHOT.replace('.png', '-path.png') });
-	}
-});
-
-// KUA-129: a running workflow is paused from the task card's menu, where
-// cancel is, now or after the current step. A paused task says "Paused" and
-// has one next step, Resume.
 test('pauses a running workflow from the task menu and resumes it', async ({ page }) => {
 	const { state, emit } = await fixture(page);
 	await page.goto('/test/assistant?conversation=chat-1');
@@ -1092,6 +858,7 @@ test('pauses a running workflow from the task menu and resumes it', async ({ pag
 		state: 'running',
 		reason: 'Workflow · Start → Implementer',
 		workflow_version_id: 'version-1',
+		pipeline: true,
 		workflow_node: 'implement',
 		workflow_status: 'running'
 	};
@@ -1240,117 +1007,6 @@ test('accepts work awaiting review in Kuayle without merging, after confirmation
 	await expect(accept).toHaveCount(0);
 	await expect(task.getByRole('link', { name: 'Open pull request', exact: true })).toBeVisible();
 });
-
-// KUA-216: at its workflow's ship approval, Accept approves the merge, and
-// the confirmation says so; at any other wait it accepts without merging.
-test('accepting at the ship approval says the pull request is merged first', async ({ page }) => {
-	const { state, emit } = await fixture(page);
-	await page.goto('/test/assistant?conversation=chat-1');
-	await delegate(page);
-	await awaitReview(state, emit);
-	const view = (node: string, shipMerge: boolean) => ({
-		workflow_id: 'workflow-1',
-		name: 'Ship it',
-		version: 1,
-		builtin: false,
-		graph: {
-			nodes: [
-				{ id: 'start', type: 'start', label: 'Start', position: { x: 0, y: 0 } },
-				{ id: 'ci', type: 'check', label: 'CI', check: 'ci', position: { x: 200, y: 0 } },
-				{ id: 'ship', type: 'approval', label: 'Ready to ship', position: { x: 400, y: 0 } },
-				{ id: 'done', type: 'end', label: 'Done', outcome: 'done', position: { x: 600, y: 0 } }
-			],
-			edges: [],
-			budget: {}
-		},
-		node,
-		status: 'waiting',
-		visits: {},
-		iterations: 1,
-		sequence: 5,
-		steps: [],
-		runs: [],
-		profiles: [],
-		can_decide: true,
-		task_state: 'awaiting_review',
-		task_reason: '',
-		task_generation: 1,
-		pauses: [],
-		ship_merge: shipMerge
-	});
-	state.workflowView = view('ship', true);
-	state.task = {
-		...state.task,
-		workflow_version_id: 'version-1',
-		workflow_node: 'ship',
-		workflow_status: 'waiting',
-		reason: 'Workflow · CI → Ready to ship: checks passed; waiting for approval: Ready to ship',
-		updated_at: new Date(Date.parse(state.task.updated_at) + 1000).toISOString()
-	};
-	emit('task.state_changed', state.task);
-	const task = page.getByRole('article', { name: 'Coding task' });
-	const accept = task.getByRole('button', { name: 'Accept', exact: true });
-	await expect(task.getByText(/waiting for approval: Ready to ship/)).toBeVisible();
-
-	await accept.click();
-	const dialog = page.getByRole('alertdialog', { name: 'Accept and merge ENG-1?' });
-	await expect(dialog.getByTestId('task-accept-description')).toHaveText(
-		"The task waits at its workflow's ship approval, so accepting approves it: Kuayle merges the pull request once every check passes, after any steps that follow, and the task is done only after the merge. If it cannot merge, the task says why."
-	);
-	await expect(dialog).not.toContainText('not merged');
-	await dialog.getByRole('button', { name: 'Accept and merge', exact: true }).click();
-	await expect(task.getByText(/Kuayle is merging pull request #12/)).toBeVisible();
-	await expect(task.getByText('Completed', { exact: true })).toHaveCount(0);
-	expect(state.accepts).toEqual([{ generation: 1 }]);
-
-	// Waiting for CI is no ship approval: accepting completes without merging.
-	state.workflowView = view('ci', false);
-	state.task = {
-		...state.task,
-		workflow_node: 'ci',
-		reason: 'Workflow · waiting for CI',
-		updated_at: new Date(Date.parse(state.task.updated_at) + 1000).toISOString()
-	};
-	emit('task.state_changed', state.task);
-	await expect(task.getByText('Workflow · waiting for CI', { exact: true })).toBeVisible();
-	await accept.click();
-	const plain = page.getByRole('alertdialog', { name: 'Accept ENG-1 without merging?' });
-	await expect(plain).toContainText('The pull request stays open on GitHub and is not merged.');
-	await plain.getByRole('button', { name: 'Accept work', exact: true }).click();
-	await expect(task.getByText('Accepted in Kuayle by Owner', { exact: true })).toBeVisible();
-});
-
-for (const [name, width] of [
-	['desktop', 1280],
-	['phone', 390]
-] as const) {
-	test(`fits the accept action at ${name} width`, async ({ page }, testInfo) => {
-		await page.setViewportSize({ width, height: 900 });
-		const { state, emit } = await fixture(page);
-		await page.goto('/test/assistant?conversation=chat-1');
-		await delegate(page);
-		await awaitReview(state, emit);
-		const accept = page
-			.getByRole('article', { name: 'Coding task' })
-			.getByRole('button', { name: 'Accept', exact: true });
-		await expect(accept).toBeVisible();
-		// Every action stays reachable next to Accept, including the pull request.
-		const pr = page.getByRole('article', { name: 'Coding task' }).getByRole('link', { name: 'Open pull request' });
-		for (const control of [accept, pr]) {
-			const box = await control.boundingBox();
-			expect(box!.x + box!.width).toBeLessThanOrEqual(width);
-		}
-		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-		await page.screenshot({ path: testInfo.outputPath(`task-accept-${name}.png`) });
-		await accept.click();
-		const dialog = page.getByRole('alertdialog', { name: 'Accept ENG-1 without merging?' });
-		await expect(dialog).toBeVisible();
-		const dialogBox = await dialog.boundingBox();
-		expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(width);
-		await page.waitForTimeout(300);
-		await page.screenshot({ path: testInfo.outputPath(`task-accept-dialog-${name}.png`) });
-	});
-}
 
 const taskPort = (over: any) => ({
 	label: null,

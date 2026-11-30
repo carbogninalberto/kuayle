@@ -45,16 +45,8 @@ func TestStepRunsPlaceEachRunOnItsWorkflowStep(t *testing.T) {
 	_, err = db.Exec(`UPDATE agent_tasks SET state='completed' WHERE id=$1`, legacy.ID)
 	require.NoError(t, err)
 
-	workflows := NewWorkflowRepository(db)
-	implementer, reviewer := builtinIDs(t, workflows, ws)
-	raw, err := json.Marshal(domain.ReviewLoopWorkflowGraph(implementer, reviewer))
-	require.NoError(t, err)
-	created, err := workflows.CreateWorkflow(ctx, ws, fixture.userID, "Review loop", "", raw, "created")
-	require.NoError(t, err)
-	chosen := created.ID.String()
-	version, err := workflows.ResolveWorkflow(ctx, ws, legacy.IssueID, &chosen)
-	require.NoError(t, err)
-	task, err := repo.Create(ctx, ws, *legacy.ConversationID, domain.AgentTaskRequest{RequestID: uuid.New(), Prompt: "Add dark mode", Provider: "claude-code", Workflow: version})
+	// Migration 216 detached this task from its version and retained its history.
+	task, err := repo.Create(ctx, ws, *legacy.ConversationID, domain.AgentTaskRequest{RequestID: uuid.New(), Prompt: "Add dark mode", Provider: "claude-code"})
 	require.NoError(t, err)
 
 	// Step 2 is the delegated iteration. A usage-limit resume gives the same
@@ -65,6 +57,7 @@ func TestStepRunsPlaceEachRunOnItsWorkflowStep(t *testing.T) {
 	require.NoError(t, db.Get(&review, `INSERT INTO agent_tasks(workspace_id,conversation_id,creator_id,issue_id,team_id,request_id,prompt,provider,model,kind,review_of_task_id,state)
  VALUES($1,$2,$3,$4,$5,gen_random_uuid(),'Review it','codex','gpt-5','review',$6,'completed') RETURNING id`, ws, task.ConversationID, task.CreatorID, task.IssueID, task.TeamID, task.ID))
 	_, err = db.Exec(`INSERT INTO agent_task_workflow_steps(task_id,sequence,node_id,node_type,visit,reason,generation,review_task_id,entered_at) VALUES
+ ($1,2,'implement','agent',1,'Delegated',1,NULL,now()),
  ($1,3,'publish','publish',1,'Agent finished',NULL,NULL,now()+interval '10 minutes'),
  ($1,4,'review','agent',1,'Published',NULL,$2,now()+interval '11 minutes'),
  ($1,5,'implement','agent',2,'Changes requested',2,NULL,now()+interval '20 minutes')`, task.ID, review)

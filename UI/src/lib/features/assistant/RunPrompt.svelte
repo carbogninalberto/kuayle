@@ -2,14 +2,13 @@
 	import { ChevronRight } from '@lucide/svelte';
 	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
-	import * as Tabs from '$lib/components/ui/tabs/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import { agentTasks, type RunPrompt } from '$lib/api/agent-tasks';
 	import type { WorkflowStepRun } from '$lib/api/workflows';
 	import { agentInfo } from '$lib/features/agents/agents';
 	import ClampedText from './ClampedText.svelte';
-	import { formatSize, promptSections, runLabels } from './run-prompt';
-	import { getLocale, m } from '$lib/features/i18n/messages';
+	import { formatSize, promptSections } from './run-prompt';
+	import { m } from '$lib/features/i18n/messages';
 
 	// The prompt a step's agent received, opened from the step's line: one
 	// section per source, in the order Kuayle assembled it, named by where it
@@ -18,26 +17,22 @@
 	// place. The text is what was sent to an agent and is only ever escaped.
 	let {
 		slug,
-		runs,
+		run,
 		title,
 		onclose
 	}: {
 		slug: string;
-		// The step's recorded runs, oldest first; the newest is shown first.
-		runs: WorkflowStepRun[];
+		run: WorkflowStepRun;
 		// The step's name, as its line shows it.
 		title: string;
 		onclose: () => void;
 	} = $props();
 
-	let chosen = $state('');
-	const run = $derived(runs.find((item) => item.id === chosen) ?? runs.at(-1));
 	let prompt = $state.raw<RunPrompt | null>(null),
 		loading = $state(true),
 		failed = $state(false);
 	$effect(() => {
 		const current = run;
-		if (!current) return;
 		let stale = false;
 		loading = true;
 		failed = false;
@@ -73,11 +68,6 @@
 		attachments: m['prompt.source_attachments'],
 		memory: m['lessons.title']
 	};
-	// A step resumed within a minute has runs that start at the same time:
-	// they are named by the step and their place in it, the time on hover.
-	const labels = $derived(runLabels(title, runs));
-	const started = (item: WorkflowStepRun) =>
-		new Date(item.started_at ?? item.created_at).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 </script>
 
 <Sheet.Root open onOpenChange={(open) => !open && onclose()}>
@@ -85,18 +75,11 @@
 		<Sheet.Header class="border-b px-4 py-3 pr-12 sm:px-6">
 			<Sheet.Title class="truncate">{m['tasks.transcript_from_you']()} · {title}</Sheet.Title>
 			<Sheet.Description class="flex min-h-5 flex-wrap items-center gap-1.5 text-xs">
-				{#if run}{[agentInfo(run.provider).name, run.model].filter(Boolean).join(' · ')}{/if}
+				{[agentInfo(run.provider).name, run.model].filter(Boolean).join(' · ')}
 				{#if prompt?.worktree_read_only}<Badge variant="outline" class="h-5 px-1.5 text-[11px] font-normal"
 						>{m['prompt.read_only']()}</Badge
 					>{/if}
 			</Sheet.Description>
-			{#if runs.length > 1}<Tabs.Root value={run?.id ?? ''} onValueChange={(value) => (chosen = value)} class="pt-1">
-					<Tabs.List>
-						{#each runs as item, index (item.id)}<Tabs.Trigger value={item.id} title={started(item)}
-								>{labels[index]}</Tabs.Trigger
-							>{/each}
-					</Tabs.List>
-				</Tabs.Root>{/if}
 		</Sheet.Header>
 		<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-6 sm:px-6" aria-busy={loading}>
 			{#if failed}<p role="alert" class="py-4 text-sm text-destructive">{m['tasks.load_error']()}</p>

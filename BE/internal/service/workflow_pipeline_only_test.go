@@ -1,6 +1,8 @@
 package service
 
 import (
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,12 +42,11 @@ func TestWorkflowsArePipelinesOnly(t *testing.T) {
 
 	// A graph an earlier release stored can neither be saved again nor start a
 	// task, should one survive the upgrade.
-	legacy, err := f.repo.CreateWorkflow(f.ctx, f.ws, f.user, "Legacy graph", "", oneStepGraph(t, profile.ID), "created")
-	require.NoError(t, err)
-	_, err = f.workflows.Save(f.ctx, f.ws, legacy.ID.String(), WorkflowRequest{Name: "Legacy graph", ExpectedVersion: 1, Graph: oneStepGraph(t, profile.ID)})
+	legacyID := insertLegacyWorkflow(t, f.db, f.ws, oneStepGraph(t, profile.ID))
+	_, err = f.workflows.Save(f.ctx, f.ws, legacyID.String(), WorkflowRequest{Name: "Legacy graph", ExpectedVersion: 1, Graph: oneStepGraph(t, profile.ID)})
 	require.ErrorIs(t, err, ErrGraphWorkflowsRemoved)
-	legacyID := legacy.ID.String()
-	request := domain.AgentTaskRequest{Provider: "codex", WorkflowID: &legacyID}
+	chosen := legacyID.String()
+	request := domain.AgentTaskRequest{Provider: "codex", WorkflowID: &chosen}
 	require.ErrorIs(t, f.tasks.resolveIssueWorkflow(f.ctx, f.ws, f.issue, &request), ErrGraphWorkflowsRemoved)
 	require.Nil(t, request.Workflow)
 
@@ -54,4 +55,14 @@ func TestWorkflowsArePipelinesOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.StandardWorkflowID, list.Workflows[0].ID)
 	require.False(t, list.Workflows[0].Customized)
+}
+
+// Store a pre-216 version directly, as a server upgrading could encounter it.
+func insertLegacyWorkflow(t *testing.T, db *sqlx.DB, ws uuid.UUID, raw []byte) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, db.Get(&id, `INSERT INTO workflows(workspace_id,name,latest_version) VALUES($1,'Legacy',1) RETURNING id`, ws))
+	_, err := db.Exec(`INSERT INTO workflow_versions(workspace_id,workflow_id,version,graph) VALUES($1,$2,1,$3)`, ws, id, string(raw))
+	require.NoError(t, err)
+	return id
 }

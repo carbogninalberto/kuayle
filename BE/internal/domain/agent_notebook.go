@@ -30,8 +30,6 @@ import (
 const (
 	// NotebookMaxBytes bounds the stored document.
 	NotebookMaxBytes = 256 << 10
-	// NotebookPlanBytes holds a whole plan (agent.MaxSummaryBytes).
-	NotebookPlanBytes = 16 << 10
 	// NotebookItemBytes bounds each string an agent writes.
 	NotebookItemBytes = 600
 	// NotebookUpdateItems bounds each list of one update.
@@ -519,18 +517,6 @@ func cleanNotebookText(value string, limit int) string {
 		value = truncateUTF8(value, limit-len("\n[truncated]")) + "\n[truncated]"
 	}
 	return value
-}
-
-// SetPlan stores the plan the planning attempt run produced; "" forgets the
-// plan of a planning step that failed, with its steps. Steps the same
-// attempt wrote in its update stay with its plan; steps of an earlier plan
-// do not.
-func (n *Notebook) SetPlan(text, run string) {
-	n.normalize()
-	n.Plan.Text = truncateUTF8(strings.TrimSpace(text), NotebookPlanBytes)
-	if n.Plan.Text == "" || n.Plan.StepsRun != run {
-		n.Plan.Steps, n.Plan.StepsRun = []NotebookPlanStep{}, ""
-	}
 }
 
 // NotebookKuayleDonePrefix marks a "done" entry Kuayle wrote from an agent's

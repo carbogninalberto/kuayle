@@ -10,7 +10,7 @@ import {
 import type { AgentRun, RunUsage } from '$lib/types/dev-machine';
 import type { ConversationState } from './conversation-state.svelte';
 import { readRoomPages, roomRead } from './task-room';
-import { attemptTimeline, workflowTimeline, type TimelineStep } from './agent-timeline';
+import { attemptTimeline, type TimelineStep } from './agent-timeline';
 
 // How long after a failed read it is tried once more.
 const RETRY_AFTER = 2000;
@@ -38,7 +38,7 @@ export class TaskRun {
 	chartFailed = $state(false);
 	task = $state.raw<AgentTask>(undefined as unknown as AgentTask);
 	/** Fixed for a task: it pins its workflow version when it is created. */
-	readonly followsWorkflow: boolean = $derived(!!this.task.workflow_version_id);
+	readonly followsWorkflow: boolean = $derived(!!this.task.workflow_version_id && this.task.kind !== 'review');
 	/**
 	 * The pipeline a task on one follows (KUA-252), once its view is read; its
 	 * view then carries the pipeline as its graph. Such a task has a room
@@ -48,13 +48,9 @@ export class TaskRun {
 		const graph = this.view?.graph as WorkflowGraph | PipelineDefinition | undefined;
 		return this.followsWorkflow && isPipeline(graph) ? graph : null;
 	});
-	/** The task's steps, oldest first: workflow steps, or one per attempt. */
+	/** Standard and review tasks show their attempts oldest first. Pipelines show their room. */
 	readonly steps: TimelineStep[] = $derived(
-		this.followsWorkflow
-			? this.view && !this.pipeline
-				? workflowTimeline(this.view, this.task)
-				: []
-			: attemptTimeline(this.task, this.attempts)
+		this.followsWorkflow ? [] : attemptTimeline(this.task, this.attempts)
 	);
 	users = 0;
 	private request = 0;
@@ -237,17 +233,11 @@ export class TaskRun {
 		})());
 	}
 
-	// Events can be missed (a dropped connection), so a workflow is also
-	// polled: modestly while a step runs, rarely while it waits (an approval
-	// can take days), never once it has ended or while nothing shows it.
+	// Connected pipeline views refresh on events and poll every two minutes
+	// in case a connection missed an update. Settled runs need no polling.
 	private schedule() {
 		const view = untrack(() => this.view);
-		const pace =
-			!this.users || !this.followsWorkflow || !view || view.status === 'done' || view.status === 'failed'
-				? 0
-				: untrack(() => this.steps).some((step) => step.status === 'running')
-					? 15_000
-					: 120_000;
+		const pace = this.users && this.followsWorkflow && view && view.status !== 'done' && view.status !== 'failed' ? 120_000 : 0;
 		if (pace === this.pace) return;
 		this.pace = pace;
 		clearInterval(this.timer);

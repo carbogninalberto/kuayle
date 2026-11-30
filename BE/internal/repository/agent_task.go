@@ -85,7 +85,7 @@ func (r *AgentTaskRepository) Create(ctx context.Context, ws, conversation uuid.
 		if input.Workflow.WorkspaceID != ws {
 			return nil, ErrConversationInvalid
 		}
-		if err = startWorkflow(ctx, tx, &task, *input.Workflow); err != nil {
+		if err = startPipeline(ctx, tx, &task, *input.Workflow); err != nil {
 			return nil, err
 		}
 	}
@@ -302,11 +302,7 @@ func recordAgentTaskTransition(ctx context.Context, tx *sqlx.Tx, task domain.Age
 	if err = reviewUpdated(ctx, tx, task); err != nil {
 		return err
 	}
-	// Workflows: a finished review wakes the step waiting for it, and a task
-	// that finished outside the runner closes its workflow.
-	if err = wakeWorkflowParent(ctx, tx, task); err != nil {
-		return err
-	}
+	// Close a pipeline that finished outside the tick.
 	if err = closeWorkflowOnFinish(ctx, tx, task); err != nil {
 		return err
 	}
@@ -1240,7 +1236,7 @@ func (r *AgentTaskRepository) Retry(ctx context.Context, ws, id uuid.UUID, req d
 	if err = forgetWorkflowPause(ctx, tx, task, &task.CreatorID); err != nil {
 		return nil, err
 	}
-	if err = retryWorkflow(ctx, tx, task, task.CreatorID); err != nil {
+	if err = retryPipeline(ctx, tx, task); err != nil {
 		return nil, err
 	}
 	if req.Note != nil {

@@ -216,37 +216,19 @@ const ApprovalWaitingChecks = "waiting_checks"
 // Head whose new head Kuayle has not seen yet. Updates counts the branch
 // updates of the approved commit Kuayle made; Deadline ends the wait.
 type MergeWait struct {
-	Approved string `json:"approved"`
-	Head     string `json:"head"`
-	Base     string `json:"base,omitempty"`
-	Updating bool   `json:"updating,omitempty"`
-	Updates  int    `json:"updates"`
-	// PinnedUpdates is how many of Updates the head already had when a
-	// workflow's merge pinned it: made before the approval, they do not count
-	// against the merge's own bound (KUA-277).
-	PinnedUpdates int       `json:"pinned_updates,omitempty"`
-	Since         time.Time `json:"since"`
-	Deadline      time.Time `json:"deadline"`
+	Approved string    `json:"approved"`
+	Head     string    `json:"head"`
+	Base     string    `json:"base,omitempty"`
+	Updating bool      `json:"updating,omitempty"`
+	Updates  int       `json:"updates"`
+	Since    time.Time `json:"since"`
+	Deadline time.Time `json:"deadline"`
 	// Waiting says what the merge waits for now (checks running on the head).
 	Waiting string `json:"waiting,omitempty"`
-	// ActorID is the person whose approval the merge carries out; set on a
-	// workflow step (an assistant approval's actor is the approval's).
-	ActorID *uuid.UUID `json:"actor_id,omitempty"`
 	// Method is the merge method, resolved when the merge was approved.
 	Method string `json:"method,omitempty"`
-	// Failure is why a workflow step's merge ended without merging, kept so
-	// the step shows it while it waits for a person again.
+	// Failure is the reason a guarded pipeline merge needs another decision.
 	Failure string `json:"failure,omitempty"`
-	// A ship approval whose approved path runs through agent steps to a done
-	// end (KUA-216) records the merge Deferred until the workflow reaches that
-	// end: the pull request is pinned here, because the agent steps' attempts
-	// publish none of their own. AfterAgents lets that merge take a head the
-	// agent steps added commits to, once its checks pass.
-	Deferred    bool   `json:"deferred,omitempty"`
-	AfterAgents bool   `json:"after_agents,omitempty"`
-	Repository  string `json:"repository,omitempty"`
-	PullRequest int    `json:"pull_request,omitempty"`
-	BaseBranch  string `json:"base_branch,omitempty"`
 }
 
 // PullRequestHeadChange describes what others added to a task's pull request

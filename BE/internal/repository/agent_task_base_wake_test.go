@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/kuayle/kuayle-backend/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -15,33 +14,24 @@ import (
 // that repository targets the branch, and no other task. A wake already due
 // earlier is kept.
 func TestBaseBranchMoveWakesOnlyWorkflowTasksWaitingOnThatBase(t *testing.T) {
-	db, repo, ctx, graph, claimed := publishingWorkflowTask(t)
+	db, repo, ctx, claimed := publishingWorkflowTask(t)
 	ws := claimed.WorkspaceID
 	now := time.Now()
 	later := now.Add(time.Hour)
 	// The task waits at its CI step until a timeout an hour away.
-	for _, step := range []struct{ outcome, node string }{{domain.WorkflowPublished, "review"}, {domain.WorkflowReviewApproved, "ci"}} {
-		decision := graph.Decide(claimed.Cursor(), step.outcome, now, nil)
-		require.Equal(t, step.node, decision.To.ID)
-		entry := WorkflowEntry{Kind: WorkflowEnterWait, Reason: "Workflow · " + decision.Reason, WakeAt: &later}
-		if step.node == "review" {
-			entry = WorkflowEntry{Kind: WorkflowEnterReview, Reason: "Workflow · " + decision.Reason, Review: &domain.AgentReviewRequest{Provider: "codex", Focus: "Be strict."}}
-		}
-		moved, err := repo.ApplyWorkflow(ctx, *claimed, WorkflowApply{Sequence: claimed.WorkflowSequence, Outcome: step.outcome, Moves: []WorkflowMove{{Decision: decision}}, Entry: entry})
-		require.NoError(t, err)
-		claimed.WorkflowSequence, claimed.WorkflowNode, claimed.WorkflowVisits, claimed.WorkflowStatus, claimed.State = moved.WorkflowSequence, moved.WorkflowNode, moved.WorkflowVisits, moved.WorkflowStatus, moved.State
-	}
+	claimed, err := repo.ApplyPipeline(ctx, *claimed, PipelineApply{Sequence: claimed.WorkflowSequence, Phase: "ci", Entry: WorkflowEntry{Kind: WorkflowEnterWait, Reason: "Waiting for CI", WakeAt: &later}})
+	require.NoError(t, err)
 	require.Equal(t, "awaiting_review", claimed.State)
 	require.Equal(t, "waiting", *claimed.WorkflowStatus)
 
 	installation, linked := uuid.New(), uuid.New()
-	_, err := db.Exec(`INSERT INTO github_installations(id,workspace_id,installation_id,account_login,account_type,installed_by) VALUES($1,$2,1,'fixture','Organization',$3)`, installation, ws, claimed.CreatorID)
+	_, err = db.Exec(`INSERT INTO github_installations(id,workspace_id,installation_id,account_login,account_type,installed_by) VALUES($1,$2,1,'fixture','Organization',$3)`, installation, ws, claimed.CreatorID)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO github_repos(id,installation_id,workspace_id,github_repo_id,full_name,default_branch) VALUES($1,$2,$3,1,'fixture/repo','main')`, linked, installation, ws)
 	require.NoError(t, err)
 	checkout := func(id uuid.UUID, base string) {
 		t.Helper()
-		_, err := db.Exec(`INSERT INTO dev_machine_checkouts(id,workspace_id,machine_id,issue_id,github_repo_id,repository_full_name,base_branch,working_branch,workspace_path,status,scope_key)
+		_, err = db.Exec(`INSERT INTO dev_machine_checkouts(id,workspace_id,machine_id,issue_id,github_repo_id,repository_full_name,base_branch,working_branch,workspace_path,status,scope_key)
  VALUES($1,$2,$3,$4,$5,'fixture/repo',$6,'kuayle/wf',$7,'ready',$8)`, id, ws, *claimed.MachineID, claimed.IssueID, linked, base, "/workspace/tasks/"+id.String(), id.String())
 		require.NoError(t, err)
 	}
@@ -54,7 +44,7 @@ func TestBaseBranchMoveWakesOnlyWorkflowTasksWaitingOnThatBase(t *testing.T) {
 	clone := func(base, pullRequest string) uuid.UUID {
 		t.Helper()
 		id, run, checkoutID := uuid.New(), uuid.New(), uuid.New()
-		_, err := db.Exec(`INSERT INTO agent_tasks SELECT (jsonb_populate_record(NULL::agent_tasks,
+		_, err = db.Exec(`INSERT INTO agent_tasks SELECT (jsonb_populate_record(NULL::agent_tasks,
  to_jsonb(t)||jsonb_build_object('id',$2::uuid,'request_id',gen_random_uuid(),'run_id',$3::uuid,'checkout_id',$4::uuid))).* FROM agent_tasks t WHERE t.id=$1`, claimed.ID, id, run, checkoutID)
 		require.NoError(t, err)
 		_, err = db.Exec(`INSERT INTO dev_machine_agent_runs SELECT (jsonb_populate_record(NULL::dev_machine_agent_runs,
@@ -64,8 +54,9 @@ func TestBaseBranchMoveWakesOnlyWorkflowTasksWaitingOnThatBase(t *testing.T) {
 			checkout(checkoutID, base)
 		}
 		if pullRequest != "" {
-			_, err = db.Exec(`INSERT INTO dev_machine_git_refs(workspace_id,machine_id,agent_run_id,ref_type,repository_full_name,ref_name,pull_request_number,url,source)
- VALUES($1,$2,$3,'pull_request',$4,'kuayle/wf',8,$5,'published')`, ws, *claimed.MachineID, run, pullRequest, "https://github.com/"+pullRequest+"/pull/8")
+			_, err = db.Exec(`INSERT INTO dev_machine_git_refs(workspace_id,machine_id,agent_run_id,issue_id,ref_type,repository_full_name,ref_name,pull_request_number,url,source,commit_sha)
+ VALUES($1,$2,$3,$6,'pull_request',$4,'kuayle/wf',8,$5,'published',NULL),
+ ($1,$2,$3,$6,'commit',$4,'kuayle/wf',NULL,NULL,'published',$7)`, ws, *claimed.MachineID, run, pullRequest, "https://github.com/"+pullRequest+"/pull/8", claimed.IssueID, publishedCommit)
 			require.NoError(t, err)
 		}
 		return id

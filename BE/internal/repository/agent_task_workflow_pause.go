@@ -317,10 +317,7 @@ func restartInterruptedStep(ctx context.Context, tx *sqlx.Tx, task *domain.Agent
 	if err != nil {
 		return err
 	}
-	// The same step, visit and iteration: only its attempt is new.
-	if _, err = tx.ExecContext(ctx, `UPDATE agent_task_workflow_steps SET generation=$3 WHERE task_id=$1 AND sequence=$2`, task.ID, task.WorkflowSequence, task.Generation); err != nil {
-		return err
-	}
+	// The interrupted writer resumes in the same phase.
 	if err = transitionAgentTask(ctx, tx, task, "queued", reason, actor); err != nil {
 		return err
 	}
@@ -328,15 +325,13 @@ func restartInterruptedStep(ctx context.Context, tx *sqlx.Tx, task *domain.Agent
 }
 
 // endWorkflowPause ends the task's pause in the caller's transaction: the
-// paused time is left out of the time budget and of the open step's timeout,
+// paused time is left out of the pipeline's time budget,
 // and the resume is audited.
 func endWorkflowPause(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, resume WorkflowResume, actor *uuid.UUID) error {
 	if err := tx.GetContext(ctx, task, `UPDATE agent_tasks SET workflow_paused_at=NULL,workflow_pause_request=NULL,workflow_budget_from=$2 WHERE id=$1 RETURNING *`, task.ID, resume.BudgetFrom); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE agent_task_workflow_steps SET paused_seconds=paused_seconds+$3 WHERE task_id=$1 AND sequence=$2 AND finished_at IS NULL`, task.ID, task.WorkflowSequence, int(resume.Paused/time.Second)); err != nil {
-		return err
-	}
+
 	return workflowPauseAudit(ctx, tx, *task, actor, domain.WorkflowPauseActionResumed, "")
 }
 

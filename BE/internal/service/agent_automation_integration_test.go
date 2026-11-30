@@ -206,10 +206,9 @@ func TestAutomationRunsAPipelineOnlyWhilePipelinesAreOn(t *testing.T) {
 	require.Zero(t, rules)
 
 	// A graph an earlier release saved is refused with pipelines on too.
-	legacy, err := definitions.CreateWorkflow(f.ctx, f.ws, f.user, "Legacy", "", oneStepGraph(t, implementer), "created")
-	require.NoError(t, err)
+	legacyID := insertLegacyWorkflow(t, f.db, f.ws, oneStepGraph(t, implementer))
 	taskSvc.SetPipelines(true)
-	_, err = svc.Create(f.ctx, f.ws, f.user, AutomationInput{TeamID: team, StatusID: &status, Name: "Graph", Instructions: "Fix the issue", WorkflowID: &legacy.ID})
+	_, err = svc.Create(f.ctx, f.ws, f.user, AutomationInput{TeamID: team, StatusID: &status, Name: "Graph", Instructions: "Fix the issue", WorkflowID: &legacyID})
 	require.ErrorIs(t, err, ErrGraphWorkflowsRemoved)
 	rule, err := svc.Create(f.ctx, f.ws, f.user, input)
 	require.NoError(t, err)

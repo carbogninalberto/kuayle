@@ -163,33 +163,25 @@ test('a lead is a member after the roster', () => {
 
 test('a pipeline counts its turns against its turn budget, extensions included', () => {
 	assert.deepEqual(budgetUse({ iterations: 7, graph: { budget: {} } }, pipeline({ budget: { max_turns: 40 } })), {
-		unit: 'turns',
 		used: 7,
 		max: 40
 	});
 	assert.deepEqual(budgetUse({ iterations: 45, graph: { budget: {} } }, pipeline({ budget: { max_turns: 40 } }), 1), {
-		unit: 'turns',
 		used: 45,
 		max: 80
 	});
 	// No limit: only what was used.
-	assert.deepEqual(budgetUse({ iterations: 3, graph: { budget: {} } }, pipeline()), { unit: 'turns', used: 3 });
+	assert.deepEqual(budgetUse({ iterations: 3, graph: { budget: {} } }, pipeline()), { used: 3 });
 });
 
-test('a graph workflow counts its iterations against its own budget', () => {
-	assert.deepEqual(budgetUse({ iterations: 2, graph: { nodes: [], edges: [], budget: { max_iterations: 5 } } }, null), {
-		unit: 'iterations',
-		used: 2,
-		max: 5
-	});
-	assert.deepEqual(budgetUse({ iterations: 1, graph: { nodes: [], edges: [], budget: {} } }, null), { unit: 'iterations', used: 1 });
-	// Nothing used and no limit, or no view: nothing to say.
-	assert.equal(budgetUse({ iterations: 0, graph: { nodes: [], edges: [], budget: {} } }, null), null);
+test('the column only shows the budget for a loaded pipeline', () => {
+	assert.equal(budgetUse({ iterations: 0 }, pipeline()), null);
+	assert.equal(budgetUse({ iterations: 2 }, null), null);
 	assert.equal(budgetUse(null, null), null);
 });
 
 test('the share of a budget used is capped at the whole', () => {
-	assert.equal(budgetPercent({ unit: 'turns', used: 10, max: 40 }), 25);
-	assert.equal(budgetPercent({ unit: 'turns', used: 50, max: 40 }), 100);
-	assert.equal(budgetPercent({ unit: 'turns', used: 3 }), null);
+	assert.equal(budgetPercent({ used: 10, max: 40 }), 25);
+	assert.equal(budgetPercent({ used: 50, max: 40 }), 100);
+	assert.equal(budgetPercent({ used: 3 }), null);
 });

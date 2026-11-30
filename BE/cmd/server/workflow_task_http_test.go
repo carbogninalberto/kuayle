@@ -57,6 +57,10 @@ func TestTaskWorkflowHTTPReturnsRunsToTheCreatorOnly(t *testing.T) {
 	taskRepo := repository.NewAgentTaskRepository(db)
 	task, err := taskRepo.Create(ctx, ws, chat.ID, domain.AgentTaskRequest{RequestID: uuid.New(), Prompt: "Implement", Provider: "codex"})
 	require.NoError(t, err)
+	// Migration 216 detached the version while retaining the task's recorded steps.
+	_, err = db.Exec(`INSERT INTO agent_task_workflow_steps(task_id,sequence,node_id,node_type,visit,reason)
+ VALUES($1,1,'old-start','start',1,'Task delegated')`, task.ID)
+	require.NoError(t, err)
 	machine := uuid.New()
 	_, err = db.Exec(`INSERT INTO dev_machines(id,workspace_id,created_by_user_id,routing_key,name,status,desired_status,generation,repo_url,repo_provider,repo_owner,repo_name,base_branch,working_branch,machine_size,cpu_millis,memory_mb,disk_gb) VALUES($1,$2,$3,$4,'Timeline','running','running',1,'','github','','','','','small',1000,2048,20)`, machine, ws, user, strings.ReplaceAll(machine.String(), "-", "")[:16])
 	require.NoError(t, err)
@@ -91,9 +95,14 @@ func TestTaskWorkflowHTTPReturnsRunsToTheCreatorOnly(t *testing.T) {
 		}
 	}
 	var view struct {
-		Runs []json.RawMessage `json:"runs"`
+		Steps   []domain.WorkflowStep `json:"steps"`
+		Builtin bool                  `json:"builtin"`
+		Runs    []json.RawMessage     `json:"runs"`
 	}
 	get("", user, 200, &view)
+	require.True(t, view.Builtin)
+	require.Len(t, view.Steps, 1)
+	require.Equal(t, "old-start", view.Steps[0].NodeID)
 	require.Len(t, view.Runs, 1)
 	var run domain.WorkflowStepRun
 	require.NoError(t, json.Unmarshal(view.Runs[0], &run))

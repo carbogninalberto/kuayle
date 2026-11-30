@@ -209,14 +209,10 @@ settings and each installation owner must accept it; until then the setup check
 lists it as missing and `get_workflow_run` names it instead of calling GitHub
 (see [release tools](conversations.md#release-tools)).
 
-A workflow's CI step runs failed GitHub Actions jobs again when the work comes
-back to it without a new commit (KUA-215, see
-[workflow CI](agent-tasks.md#workflow-ci-on-an-unchanged-commit)). That needs
-**Actions: Read and write**; the token Kuayle asks for to re-run jobs carries
-only that permission. Apps created before it must raise **Actions** to *Read
-and write* and each installation owner must accept it; until then the setup
-check lists it as missing, and a CI step that needs a re-run pauses the
-workflow for a person with the reason instead.
+The [pipeline tick](agent-tasks.md#pipeline-tick) can rerun failed GitHub
+Actions jobs on the published commit. Its token requests **Actions: Read and
+write**. For an existing app, the app owner must enable that permission and
+each installation owner must accept the change.
 
 **Workflows: Read and write** lets Kuayle push CI changes written by an agent under
 `.github/workflows/`. It also covers task branch syncs, PR branch updates and merges

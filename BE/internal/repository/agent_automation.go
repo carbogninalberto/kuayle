@@ -21,22 +21,14 @@ func NewAgentAutomationRepository(db *sqlx.DB) *AgentAutomationRepository {
 
 const runViewColumns = `r.*, a.workflow_id, a.pinned_version, a.name AS automation_name, a.owner_id, a.instructions, a.team_id, i.identifier_text AS issue_identifier, i.title AS issue_title`
 
-// automationProfile is the profile a version's first turn runs: a graph's
-// first agent step, or a pipeline's writer.
+// automationProfile returns the writer of a pipeline version.
 func automationProfile(raw []byte) (uuid.UUID, bool) {
-	if domain.WorkflowKind(raw) == domain.WorkflowKindPipeline {
-		p, err := domain.ParsePipeline(raw)
-		if err != nil {
-			return uuid.Nil, false
-		}
-		writer, ok := p.Writer()
-		return writer.ProfileID, ok
-	}
-	graph, err := domain.ParseWorkflowGraph(raw)
-	if err != nil || graph.FirstRun().ProfileID == nil {
+	p, err := domain.ParsePipeline(raw)
+	if err != nil {
 		return uuid.Nil, false
 	}
-	return *graph.FirstRun().ProfileID, true
+	writer, ok := p.Writer()
+	return writer.ProfileID, ok
 }
 
 // WorkflowKind is the kind of the latest version ("graph" or "pipeline") of

@@ -132,9 +132,39 @@ func applyPipelineTx(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, a
 		return ErrAgentTaskConflict
 	}
 	now := time.Now()
-	result := ComputeWorkflowApply(*task, WorkflowApply{Hold: true, Entry: apply.Entry, ExtendBudget: apply.ExtendBudget}, now)
-	if apply.Entry.Kind == WorkflowEnterIteration || apply.Entry.Kind == WorkflowEnterPublish {
-		result.Status = domain.WorkflowStatusRunning
+	cursor := task.Cursor()
+	status := domain.WorkflowStatusRunning
+	// Waiting on a person (an approval or a merge) stops the time budget: the
+	// clock is held from now (or kept held if it already was). Every other
+	// move ends a hold and adds the time waited to the budget start (KUA-171).
+	personWait := apply.Entry.Kind == WorkflowEnterWait && apply.Entry.NeedsPerson
+	if personWait {
+		if cursor.HeldSince.IsZero() {
+			cursor.HeldSince = now
+		}
+	} else {
+		cursor = cursor.Released(now)
+	}
+	if apply.ExtendBudget {
+		// A granted budget starts again now; a person wait stays held from
+		// now, so the next budget counts only the working time after it ends.
+		cursor.Extensions++
+		cursor.BudgetFrom = now
+		if personWait {
+			cursor.HeldSince = now
+		} else {
+			cursor.HeldSince = time.Time{}
+		}
+	}
+	switch apply.Entry.Kind {
+	case WorkflowEnterWait:
+		status = domain.WorkflowStatusWaiting
+	case WorkflowEnterComplete:
+		status = domain.WorkflowStatusDone
+	case WorkflowEnterFail:
+		status = domain.WorkflowStatusFailed
+	case WorkflowEnterPause:
+		status = domain.WorkflowStatusPaused
 	}
 	if err := noteNotebook(ctx, tx, task.ID, apply.Actor, apply.Notes...); err != nil {
 		return err
@@ -151,7 +181,7 @@ func applyPipelineTx(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, a
  OR pipeline_state->'approved' IS DISTINCT FROM $4::jsonb->'approved')) THEN 1 ELSE 0 END,
  workflow_node=$2,workflow_status=$3,pipeline_state=$4::jsonb,workflow_iterations=workflow_iterations+$5,workflow_budget_extensions=$6,workflow_budget_from=$7,workflow_held_since=$8,
  workflow_wake_at=CASE WHEN workflow_wake_at IS DISTINCT FROM $10::timestamptz THEN LEAST(workflow_wake_at,$9::timestamptz) ELSE $9::timestamptz END,updated_at=now() WHERE id=$1 AND workflow_sequence=$11 RETURNING *`,
-		task.ID, apply.Phase, result.Status, state, apply.Turns, result.Cursor.Extensions, nullTime(result.Cursor.BudgetFrom), nullTime(result.Cursor.HeldSince),
+		task.ID, apply.Phase, status, state, apply.Turns, cursor.Extensions, nullTime(cursor.BudgetFrom), nullTime(cursor.HeldSince),
 		apply.Entry.WakeAt, apply.ClaimedWake, apply.Sequence, apply.Actor != nil); err != nil {
 		return err
 	}

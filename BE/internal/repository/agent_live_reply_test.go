@@ -245,7 +245,7 @@ func TestInterruptAndSendStopsTheAgentAndResumesItsSession(t *testing.T) {
 	require.Empty(t, pending, "the attempt being stopped does not receive the message")
 
 	// A step the worker was finishing when the interruption arrived is refused.
-	_, err = f.repo.ApplyWorkflow(f.ctx, *f.claimed, f.toPublish(before))
+	_, err = f.repo.ApplyPipeline(f.ctx, *f.claimed, f.toPublish(before))
 	require.ErrorIs(t, err, ErrAgentTaskConflict)
 	_, err = f.send("Start", domain.AgentLiveSendStart)
 	require.ErrorIs(t, err, ErrAgentTaskConflict, "the attempt is still being stopped")
@@ -274,7 +274,6 @@ func TestInterruptAndSendStopsTheAgentAndResumesItsSession(t *testing.T) {
 	require.Equal(t, before.MachineID, resumed.MachineID, "the machine, the checkout and the worktree stay the task's")
 	require.Equal(t, before.CheckoutID, resumed.CheckoutID)
 	require.Equal(t, before.Prompt, resumed.Prompt)
-	require.EqualValues(t, resumed.Generation, *f.step(resumed.WorkflowSequence).Generation)
 	var run string
 	require.NoError(t, f.db.Get(&run, `SELECT status::text FROM dev_machine_agent_runs WHERE id=$1`, before.RunID))
 	require.Equal(t, "cancelled", run)
@@ -533,7 +532,7 @@ func TestInterruptAndSendIsRefusedOnceTheStepFinished(t *testing.T) {
 	require.Nil(t, f.current().WorkflowPausedAt)
 
 	// The worker moves the task on to its publication.
-	moved, err := f.repo.ApplyWorkflow(f.ctx, *f.claimed, f.toPublish(before))
+	moved, err := f.repo.ApplyPipeline(f.ctx, *f.claimed, f.toPublish(before))
 	require.NoError(t, err)
 	_, err = f.send("Use the shared client", domain.AgentLiveSendInterrupt)
 	require.ErrorIs(t, err, ErrAgentTaskConflict)
@@ -597,7 +596,6 @@ func TestSendAndStartNowStartsAnAttemptForTheMessage(t *testing.T) {
 	require.Equal(t, before.Prompt, started.Prompt, "the task's prompt stays; the message is added to it")
 	require.Equal(t, before.WorkflowSequence+1, started.WorkflowSequence, "a new visit of the implementing step")
 	require.Equal(t, *before.WorkflowNode, *started.WorkflowNode)
-	require.Equal(t, 2, f.step(started.WorkflowSequence).Visit)
 	handoff, err := f.repo.PreviousAttempt(f.ctx, started)
 	require.NoError(t, err)
 	require.Equal(t, before.RunID, handoff.AttemptID)

@@ -77,7 +77,7 @@ func recordedNotebook() domain.Notebook {
 	notebook := domain.NewNotebook()
 	author := uuid.New()
 	notebook.AddInstruction(domain.NotebookInstruction{Source: domain.NotebookInstructionRequest, AuthorID: &author, Text: "Implement dark mode", At: time.Now()})
-	notebook.SetPlan("1. Add the theme tokens\n2. Switch the toggle", "run-1")
+	notebook.Plan.Text = "1. Add the theme tokens\n2. Switch the toggle"
 	update, _, _ := domain.ParseNotebookUpdate([]byte(`{"done":["Theme tokens added in UI/src/app.css"],"remaining":["Switch the toggle"]}`), false)
 	notebook.ApplyUpdate(update, time.Now())
 	return notebook
@@ -201,37 +201,20 @@ func TestOnlyHarnessesThatResumeASessionGetAContinuationCommand(t *testing.T) {
 	require.False(t, review.NotebookRequired)
 }
 
-// A planning step's worktree is mounted read-only on the harnesses that run
-// that way; a step that changes code, an agent identity's own task and the
-// other harnesses keep a writable worktree.
-func TestOnlyAPlanningStepGetsAReadOnlyWorktree(t *testing.T) {
+// Both the Standard implementation and a pipeline writer need to edit their checkout.
+func TestImplementingAttemptsHaveAWritableWorktree(t *testing.T) {
 	notebook := recordedNotebook()
-	version := uuid.New()
-	workflow := func(task *domain.AgentTask) {
-		node := "plan"
-		task.WorkflowVersionID, task.WorkflowNode = &version, &node
-	}
 	planner := &domain.AgentProfileBundle{Name: "Planner", Behaviour: domain.AgentBehaviourPlans}
 	builder := &domain.AgentProfileBundle{Name: "Builder", Behaviour: domain.AgentBehaviourChangesCode}
-	for _, provider := range []string{"claude-code", "codex", "opencode"} {
-		require.True(t, domain.ReadOnlyWorktreeSupported(provider))
-		planning := notebookAttempt(t, provider, &notebook, planner, workflow)
-		require.True(t, planning.WorktreeReadOnly, provider)
-		require.True(t, planning.NotebookRequired, "a planning step updates the notebook too: its outbox stays writable")
-		require.Contains(t, planning.Prompt, "The only place you write is Kuayle's own `.kuayle/` directory")
-		require.False(t, notebookAttempt(t, provider, &notebook, builder, workflow).WorktreeReadOnly, provider)
-		require.False(t, notebookAttempt(t, provider, &notebook, planner, nil).WorktreeReadOnly, "outside a workflow a planning profile runs the built-in flow")
+	for _, provider := range []string{"claude-code", "codex", "opencode", "qwen-code"} {
+		standard := notebookAttempt(t, provider, &notebook, planner, nil)
+		require.False(t, standard.WorktreeReadOnly, "an agent identity follows Standard regardless of profile behaviour")
+		writer := notebookAttempt(t, provider, &notebook, builder, func(task *domain.AgentTask) {
+			version, phase := uuid.New(), "write"
+			task.WorkflowVersionID, task.WorkflowNode, task.Pipeline = &version, &phase, true
+		})
+		require.False(t, writer.WorktreeReadOnly, provider)
 	}
-	// The planning frame goes ahead of the task and Kuayle's lines after it;
-	// the task itself stays attributed to the task.
-	var sources []domain.PromptSource
-	require.NoError(t, json.Unmarshal(notebookAttempt(t, "codex", &notebook, planner, workflow).PromptSources, &sources))
-	require.Equal(t, domain.PromptSourceContract, sources[0].Source)
-	require.True(t, strings.HasPrefix(sources[0].Text, "Planning step:"))
-	require.Equal(t, domain.PromptSourceTask, sources[1].Source)
-	require.Equal(t, "Implement dark mode", sources[1].Text)
-	require.False(t, domain.ReadOnlyWorktreeSupported("crush"))
-	require.False(t, notebookAttempt(t, "qwen-code", &notebook, planner, workflow).WorktreeReadOnly, "the check after the run is this harness's only guard")
 }
 
 // The prompt an attempt received is recorded split by source, and the parts
@@ -351,15 +334,6 @@ func TestAMissingNotebookUpdateNeverFailsTheWork(t *testing.T) {
 	require.Equal(t, "publishing", store.transitions[len(store.transitions)-1])
 	require.NotContains(t, store.reasons[len(store.reasons)-1], "notebook")
 
-	// In a workflow the step finishes and moves on; its detail carries the note.
-	h := newWorkflowHarness(t, domain.WorkflowBudget{})
-	changed := true
-	h.w.runs[h.w.task.RunID] = &repository.WorkflowRun{Status: "succeeded", Summary: "Added a theme toggle", FinalMessage: true, WorktreeChanged: &changed, NotebookNote: note}
-	sequence := h.w.task.WorkflowSequence
-	require.NoError(t, h.runner.AgentFinished(context.Background(), h.w.task))
-	require.Equal(t, "publishing", h.w.task.State, "the implementer's work is published all the same")
-	require.Equal(t, note, h.w.steps[sequence].Detail)
-
 	previous := &domain.AgentHandoff{AttemptID: uuid.New(), Status: "succeeded", NotebookProblem: note}
 	prompt := withHandoff("Fix it", previous, false, false)
 	require.Contains(t, prompt, "The previous attempt did not update the task notebook")
@@ -381,7 +355,7 @@ func TestPromptOnlyHarnessKeepsProfileAndProjectInstructionsWhole(t *testing.T) 
 	author := uuid.New()
 	notebook.AddInstruction(domain.NotebookInstruction{Source: domain.NotebookInstructionRequest, AuthorID: &author, Text: "Implement dark mode", At: time.Now()})
 	notebook.AddInstruction(domain.NotebookInstruction{Source: domain.NotebookInstructionLive, AuthorID: &author, Text: "Keep the old theme as the default", At: time.Now()})
-	notebook.SetPlan(plan, "run-1")
+	notebook.Plan.Text = plan
 	notebook.Remaining = []string{"Switch the toggle"}
 	notebook.Verify = []string{"npm run check"}
 	for i := range domain.NotebookListItems {

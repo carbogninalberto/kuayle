@@ -15,8 +15,6 @@ import {
 	centreOn,
 	isCentred,
 	tidy,
-	iterationStep,
-	pathOf,
 	pendingDecision,
 	runChartGraph,
 	runOverlay,
@@ -33,38 +31,6 @@ test('issues are placed on nodes, transitions or the workflow', () => {
 	assert.equal(placed.nodes.get('a').length, 1);
 	assert.equal(placed.edges.get('e1')[0].code, 'invalid_condition');
 	assert.equal(placed.general[0].code, 'missing_end');
-});
-
-test('the path counts each transition and keeps why it last fired', () => {
-	const steps = [
-		{ sequence: 1, node_id: 'start', reason: 'Task delegated' },
-		{
-			sequence: 2,
-			node_id: 'implement',
-			edge_id: 'start-implement',
-			reason: 'Start → Implementer: started',
-			generation: 1
-		},
-		{ sequence: 3, node_id: 'review', edge_id: 'implement-review', reason: 'Implementer → Reviewer: agent finished' },
-		{
-			sequence: 4,
-			node_id: 'implement',
-			edge_id: 'review-changes',
-			reason: 'Reviewer → Implementer: review requested changes',
-			generation: 2
-		},
-		{
-			sequence: 5,
-			node_id: 'review',
-			edge_id: 'implement-review',
-			reason: 'Implementer → Reviewer: agent finished again'
-		}
-	];
-	const { visited, fired } = pathOf(steps);
-	assert.deepEqual([...visited], ['start', 'implement', 'review']);
-	assert.deepEqual(fired.get('implement-review'), { count: 2, reason: 'Implementer → Reviewer: agent finished again' });
-	assert.equal(iterationStep(steps, 2).reason, 'Reviewer → Implementer: review requested changes');
-	assert.equal(iterationStep(steps, 3), undefined);
 });
 
 const reviewLoop = {
@@ -101,121 +67,22 @@ test('the run overlay marks the current node and keeps it visited for a Standard
 			]
 		})
 	);
-	assert.deepEqual([...traced.visited], ['start', 'implement']);
-	assert.equal(traced.fired.get('e1').count, 1);
+	assert.deepEqual([...traced.visited], ['implement'], 'detached graph history belongs to the old version');
 });
 
-const mergeRun = (patch = {}) =>
-	run({
-		graph: templates.full_cycle,
-		node: 'merge',
-		status: 'done',
-		task_state: 'completed',
-		task_reason: 'Pull request #12 was merged on GitHub',
-		visits: { ship: 1, merge: 1 },
-		steps: [
-			{ sequence: 1, node_id: 'ship', reason: 'Checks passed' },
-			{ sequence: 2, node_id: 'merge', edge_id: 'ship-merge-approval_approved', outcome: 'task_completed' }
-		],
-		...patch
-	});
-
-test('a confirmed merge completes the run at the end of its merged transition', () => {
-	const completed = mergeRun();
-	const overlay = runOverlay(completed);
-	assert.equal(overlay.current, null);
-	assert.equal(overlay.focus, 'done');
-	assert.deepEqual([...overlay.visited], ['ship', 'merge', 'done']);
-	assert.equal(overlay.visits.done, 1);
-	assert.deepEqual([...overlay.fired.keys()], ['ship-merge-approval_approved', 'merge-done-merged']);
-	const chart = runChartGraph(completed.graph, overlay);
-	assert.deepEqual(chart.nodes.filter((node) => node.type === 'end').map((node) => node.id), ['done']);
-	assert.deepEqual(chart.edges.filter((edge) => edge.target === 'done').map((edge) => edge.id), ['merge-done-merged']);
-	assert.ok(!chart.edges.some((edge) => edge.target === 'failed'));
-});
-
-test('a confirmed merge prefers its explicit transition and falls back to else', () => {
-	const completed = mergeRun();
-	const fallback = { id: 'merge-else', source: 'merge', target: 'other-end', condition: 'else' };
-	const graph = {
-		...completed.graph,
-		nodes: [...completed.graph.nodes, { id: 'other-end', type: 'end', outcome: 'done' }],
-		edges: [fallback, ...completed.graph.edges]
-	};
-	assert.equal(runOverlay({ ...completed, graph }).focus, 'done');
-	graph.edges = graph.edges.filter((edge) => edge.condition !== 'merged');
-	const overlay = runOverlay({ ...completed, graph });
-	assert.equal(overlay.focus, 'other-end');
-	assert.ok(overlay.fired.has(fallback.id));
-});
-
-test('a terminal run preserves a recorded ending and does not count the ending twice', () => {
-	const completed = mergeRun();
-	const overlay = runOverlay({
-		...completed,
-		steps: [...completed.steps, { sequence: 3, node_id: 'done', edge_id: 'merge-done-merged' }],
-		visits: { ...completed.visits, done: 1 },
-		node: 'done'
-	});
-	assert.equal(overlay.current, null);
-	assert.equal(overlay.focus, 'done');
-	assert.equal(overlay.fired.get('merge-done-merged').count, 1);
-	assert.equal(overlay.visits.done, 1);
-});
-
-test('a merge marks its transition even when an earlier attempt reached the same end', () => {
-	const completed = mergeRun();
-	const overlay = runOverlay({
-		...completed,
-		steps: [{ sequence: 0, node_id: 'done' }, ...completed.steps],
-		visits: { ...completed.visits, done: 1 }
-	});
-	assert.equal(overlay.visits.done, 2);
-	assert.equal(overlay.fired.get('merge-done-merged').count, 1);
-});
-
-test('failed, cancelled and accepted runs without a terminal transition preserve only the recorded path', () => {
-	for (const [task_state, status] of [['failed', 'failed'], ['cancelled', 'waiting'], ['completed', 'done']]) {
-		const overlay = runOverlay(mergeRun({ task_state, status, task_reason: 'Stopped outside the workflow' }));
-		assert.equal(overlay.current, null, task_state);
-		assert.equal(overlay.focus, 'merge', task_state);
-		assert.deepEqual([...overlay.visited], ['ship', 'merge'], task_state);
-		assert.deepEqual([...overlay.fired.keys()], ['ship-merge-approval_approved'], task_state);
-	}
-});
-
-test('a failed workflow keeps the end and transition it reached', () => {
-	const failure = 'ci-failed-timeout';
-	const failed = mergeRun({
-		node: 'failed',
-		status: 'failed',
-		task_state: 'failed',
-		steps: [{ sequence: 1, node_id: 'failed', edge_id: failure }]
-	});
-	const overlay = runOverlay(failed);
+test('the terminal Standard chart keeps the ending selected by its task state', () => {
+	const graph = templates.full_cycle;
+	const overlay = runOverlay(run({ node: 'failed', task_state: 'failed' }));
 	assert.equal(overlay.current, null);
 	assert.equal(overlay.focus, 'failed');
-	const chart = runChartGraph(failed.graph, overlay);
-	assert.deepEqual(chart.nodes.filter((node) => node.type === 'end').map((node) => node.id), ['failed']);
-	assert.deepEqual(chart.edges.filter((edge) => edge.target === 'failed').map((edge) => edge.id), [failure]);
+	assert.deepEqual(runChartGraph(graph, overlay).nodes.filter(n => n.type === 'end').map(n => n.id), ['failed']);
 });
 
 // Graph workflows were removed: only a pipeline phase asks a person for an
 // approval. A graph's approval step (the built-in Standard flow's) is not a
 // decision of the run.
-test('a graph run asks for no approval, and a limit is decided while paused', () => {
-	assert.equal(pendingDecision(run({ can_decide: false, status: 'paused' })), null, 'the server must allow deciding');
-	assert.deepEqual(pendingDecision(run({ can_decide: true, status: 'paused' })), { kind: 'limit', sequence: 4 });
-	assert.equal(
-		pendingDecision(run({ can_decide: true, status: 'waiting', node: 'ship', task_state: 'awaiting_review' })),
-		null,
-		'an approval step of a graph is not offered'
-	);
-	assert.equal(
-		pendingDecision(run({ can_decide: true, status: 'waiting', node: 'implement' })),
-		null,
-		'waiting on CI or a review is not a decision'
-	);
+test('the Standard flow offers no workflow decision', () => {
+	for (const status of ['waiting', 'paused']) assert.equal(pendingDecision({ graph: { nodes: [] }, can_decide: true, status }), null);
 });
 
 test('on a pipeline, a person approves at a phase that requires it and decides where it paused', () => {

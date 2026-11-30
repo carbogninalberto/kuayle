@@ -12,24 +12,20 @@
 	// the harness, the session, the transcript) is the caller's.
 	let {
 		role,
-		who = '',
 		summary = '',
 		duration = '',
 		startedAt,
 		tokens,
 		status,
-		visit = 1,
 		marks
 	}: {
 		role: string;
-		who?: string;
 		summary?: string;
 		duration?: string;
 		// When it started, for the duration's time element.
 		startedAt?: string;
 		tokens?: number;
 		status?: Status;
-		visit?: number;
 		// What the event itself says besides its text (a verdict, a question).
 		marks?: Snippet;
 	} = $props();
@@ -38,11 +34,9 @@
 </script>
 
 <span class="min-w-0 flex-1 truncate text-sm"
-	><span class="font-medium">{role}</span>{#if who}<span class="text-muted-foreground">{` · ${who}`}</span
-		>{/if}{#if summary}<span class="text-muted-foreground" data-summary>{` — ${summary}`}</span>{/if}</span
+	><span class="font-medium">{role}</span>{#if summary}<span class="text-muted-foreground" data-summary>{` — ${summary}`}</span>{/if}</span
 >
 {@render marks?.()}
-{#if visit > 1}<span class="shrink-0 text-xs text-muted-foreground tabular-nums">×{visit}</span>{/if}
 {#if duration}<time datetime={startedAt} class="shrink-0 text-xs text-muted-foreground tabular-nums">{duration}</time>{/if}
 {#if tokens !== undefined}<span class="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline" data-tokens
 		>{m['tasks.row_tokens']({ count: compact.format(tokens) })}</span

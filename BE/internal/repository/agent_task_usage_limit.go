@@ -203,7 +203,7 @@ func (r *AgentTaskRepository) resumeAfterUsageLimit(ctx context.Context, id uuid
 	}
 	if credit {
 		// The workflow task continues the step its pause interrupted.
-		if err = continueCreditPausedStep(ctx, tx, task); err != nil {
+		if err = resumeCreditBudget(ctx, tx, task); err != nil {
 			return nil, err
 		}
 	} else {
@@ -214,7 +214,7 @@ func (r *AgentTaskRepository) resumeAfterUsageLimit(ctx context.Context, id uuid
 			}
 		}
 		// A workflow task continues on its implementing step, as a retry does.
-		if err = retryWorkflow(ctx, tx, task, task.CreatorID); err != nil {
+		if err = retryPipeline(ctx, tx, task); err != nil {
 			return nil, err
 		}
 	}
@@ -238,27 +238,13 @@ func (r *AgentTaskRepository) resumeAfterUsageLimit(ctx context.Context, id uuid
 	return task, tx.Commit()
 }
 
-// continueCreditPausedStep keeps a workflow task resumed after a credit pause
-// on the step the pause interrupted (KUA-218): the step's attempt is the new
-// one, in the same visit and iteration. The time the pause held the budget
-// clock is left out of the time budget and of the step's working time, as for
-// a person's pause. Called in the resume's transaction.
-func continueCreditPausedStep(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask) error {
-	if !task.RunsWorkflow() {
+// Release the pipeline budget clock in the same transaction that resumes its attempt.
+func resumeCreditBudget(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask) error {
+	if !task.RunsWorkflow() || task.WorkflowHeldSince == nil {
 		return nil
 	}
-	if task.WorkflowHeldSince != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE agent_task_workflow_steps SET paused_seconds=paused_seconds+GREATEST(0,EXTRACT(EPOCH FROM now()-$3::timestamptz))::int
- WHERE task_id=$1 AND sequence=$2 AND finished_at IS NULL`, task.ID, task.WorkflowSequence, *task.WorkflowHeldSince); err != nil {
-			return err
-		}
-		if err := tx.GetContext(ctx, task, `UPDATE agent_tasks SET workflow_budget_from=CASE WHEN COALESCE(workflow_budget_from,workflow_started_at) IS NULL THEN workflow_budget_from ELSE COALESCE(workflow_budget_from,workflow_started_at)+(now()-workflow_held_since) END,workflow_held_since=NULL WHERE id=$1 AND workflow_held_since IS NOT NULL RETURNING *`, task.ID); err != nil {
-			return err
-		}
-	}
-	// The same step, visit and iteration: only its attempt is new.
-	_, err := tx.ExecContext(ctx, `UPDATE agent_task_workflow_steps SET generation=$3 WHERE task_id=$1 AND sequence=$2`, task.ID, task.WorkflowSequence, task.Generation)
-	return err
+	return tx.GetContext(ctx, task, `UPDATE agent_tasks SET workflow_budget_from=COALESCE(workflow_budget_from,workflow_started_at)+(now()-workflow_held_since),
+ workflow_held_since=NULL WHERE id=$1 AND workflow_held_since IS NOT NULL RETURNING *`, task.ID)
 }
 
 // usageLimitHeld is the Claim condition that keeps a queued task waiting

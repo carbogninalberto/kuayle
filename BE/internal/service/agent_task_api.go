@@ -180,24 +180,13 @@ func (s *AgentTaskService) retryInvocation(ctx context.Context, ws uuid.UUID, ta
 
 // Accept completes the creator's task awaiting review in Kuayle without
 // merging its pull request; administrators accept through the assistant's
-// approval instead (AcceptAsApprover). A task that waits at its workflow's
-// ship approval is approved instead: accepting the work there is the
-// go-ahead to ship, so Kuayle merges it with every gate and the task is done
-// only after the merge (KUA-216).
+// approval instead (AcceptAsApprover).
 func (s *AgentTaskService) Accept(ctx context.Context, ws, id uuid.UUID, generation int64) (*domain.AgentTask, error) {
-	if s.workflow != nil {
-		task, handled, err := s.workflow.AcceptAtShip(ctx, ws, id, generation)
-		if handled || err != nil {
-			return task, err
-		}
-	}
 	return s.accept(ctx, ws, id, generation, false)
 }
 
-// AcceptAsApprover lets the task's creator or a workspace owner/admin accept
-// it from an approved assistant request. The assistant's request is to
-// accept without merging, and its approval says so, so it never merges, also
-// at a ship approval.
+// AcceptAsApprover lets the task's creator or a workspace owner/admin complete
+// it through an approved assistant request without merging its pull request.
 func (s *AgentTaskService) AcceptAsApprover(ctx context.Context, ws, id uuid.UUID, generation int64) (*domain.AgentTask, error) {
 	return s.accept(ctx, ws, id, generation, true)
 }
@@ -220,8 +209,8 @@ func (s *AgentTaskService) accept(ctx context.Context, ws, id uuid.UUID, generat
 // task now: it is archived, or one of its agent profiles was archived.
 var ErrWorkflowUnusable = errors.New("the workflow cannot start a task")
 
-// WorkflowStepError is a task start refused because the profile of one of the
-// workflow's agent steps cannot run. Its text is written for the user and
+// WorkflowStepError is a task start refused because a pipeline role's
+// profile cannot run. Its text is written for the user and
 // names only what they configured; the cause keeps the HTTP status.
 type WorkflowStepError struct {
 	Workflow, Step, Profile, Reason string
@@ -332,29 +321,6 @@ func (s *AgentTaskService) resolveIssueWorkflow(ctx context.Context, ws, issue u
 	input.Workflow = version
 	input.WorkflowInstructions = workflowInstructions("", writer, domain.WorkflowNode{ID: first.ID, Label: first.Label, Prompt: first.Prompt})
 	return nil
-}
-
-func (s *AgentTaskService) runnableWorkflow(ctx context.Context, ws uuid.UUID, version *domain.WorkflowVersion) (*domain.WorkflowGraph, map[uuid.UUID]domain.AgentProfile, error) {
-	graph, err := domain.ParseWorkflowGraph(version.Graph)
-	if err != nil {
-		return nil, nil, ErrWorkflowUnusable
-	}
-	profiles, err := s.definitions.ActiveProfiles(ctx, ws)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(domain.ValidateStoredWorkflowGraph(*graph, profiles)) > 0 {
-		return nil, nil, ErrWorkflowUnusable
-	}
-	for _, node := range graph.Nodes {
-		if node.ProfileID != nil {
-			profile := profiles[*node.ProfileID]
-			if err = s.profilePolicy(ctx, ws, profile); err != nil {
-				return nil, nil, s.stepError(ctx, ws, version, node, profile, err)
-			}
-		}
-	}
-	return graph, profiles, nil
 }
 
 // applyAgentProfile makes a request that runs as an agent identity take its

@@ -586,9 +586,8 @@ const taskRole = `SELECT m.role FROM task_members m LEFT JOIN agent_tasks t ON m
  WHERE m.workspace_id=$2 AND (m.member_task_id=$1 OR (m.task_id=$1 AND m.member_task_id IS NULL))
  ORDER BY m.role IS NOT DISTINCT FROM t.pipeline_state->>'writer' DESC,m.created_at,m.id LIMIT 1`
 
-// TaskRole is the role a task plays on its pipeline, which decides the
-// lessons for a role it receives; "" for a task that plays none (a task
-// without a pipeline, a review the assistant or a graph step requested).
+// TaskRole returns the pipeline role used to select lessons for the task,
+// or "" if the task has no role.
 func (r *WorkspaceMemoryRepository) TaskRole(ctx context.Context, task domain.AgentTask) (string, error) {
 	var role string
 	err := r.db.GetContext(ctx, &role, taskRole, task.ID, task.WorkspaceID)

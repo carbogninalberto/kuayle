@@ -43,7 +43,6 @@ type notebookTask struct {
 	RunID       uuid.UUID  `db:"run_id"`
 	Generation  int64      `db:"generation"`
 	Sequence    int        `db:"workflow_sequence"`
-	Node        *string    `db:"workflow_node"`
 	Version     *uuid.UUID `db:"workflow_version_id"`
 	CreatedAt   time.Time  `db:"created_at"`
 	// Required is set when resolving a notebook for an agent turn.
@@ -52,7 +51,7 @@ type notebookTask struct {
 
 func notebookTaskOf(ctx context.Context, q sqlx.QueryerContext, id uuid.UUID) (*notebookTask, error) {
 	var task notebookTask
-	err := sqlx.GetContext(ctx, q, &task, `SELECT id,workspace_id,creator_id,kind,prompt,run_id,generation,workflow_sequence,workflow_node,workflow_version_id,created_at FROM agent_tasks WHERE id=$1`, id)
+	err := sqlx.GetContext(ctx, q, &task, `SELECT id,workspace_id,creator_id,kind,prompt,run_id,generation,workflow_sequence,workflow_version_id,created_at FROM agent_tasks WHERE id=$1`, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -66,7 +65,7 @@ func notebookTaskOf(ctx context.Context, q sqlx.QueryerContext, id uuid.UUID) (*
 func notebookTaskForTurn(ctx context.Context, tx *sqlx.Tx, taskID uuid.UUID) (*notebookTask, error) {
 	var task notebookTask
 	err := tx.GetContext(ctx, &task, `SELECT root.id,root.workspace_id,root.creator_id,root.kind,root.prompt,turn.run_id,turn.generation,
- root.workflow_sequence,root.workflow_node,root.workflow_version_id,root.created_at,
+ root.workflow_sequence,root.workflow_version_id,root.created_at,
  (member.id IS NOT NULL OR version.graph->'lead'->>'profile_id' IS NULL) AS required
  FROM agent_tasks turn
  LEFT JOIN task_members member ON member.member_task_id=turn.id AND member.workspace_id=turn.workspace_id AND member.role=$2 AND turn.kind=$3
@@ -107,25 +106,6 @@ func lockNotebook(ctx context.Context, tx *sqlx.Tx, task notebookTask) (*noteboo
 	return &row, notebook, err
 }
 
-// notebookStepLabel names the workflow step the task is on, or "".
-func notebookStepLabel(ctx context.Context, q sqlx.QueryerContext, task notebookTask) string {
-	if task.Version == nil || task.Node == nil {
-		return ""
-	}
-	// The graph is read as stored and parsed here: a query that failed
-	// inside the caller's transaction would abort it.
-	var raw json.RawMessage
-	if err := sqlx.GetContext(ctx, q, &raw, `SELECT graph FROM workflow_versions WHERE id=$1 AND workspace_id=$2`, task.Version, task.WorkspaceID); err != nil {
-		return ""
-	}
-	var graph domain.WorkflowGraph
-	if json.Unmarshal(raw, &graph) != nil {
-		return ""
-	}
-	node, _ := graph.Node(*task.Node)
-	return truncateBytes(node.Label, 200)
-}
-
 // saveNotebook stores a changed notebook as its next revision and records
 // who changed which sections at which step.
 func saveNotebook(ctx context.Context, tx *sqlx.Tx, task notebookTask, row *notebookRow, notebook domain.Notebook, change domain.NotebookChange) error {
@@ -153,7 +133,7 @@ func saveNotebook(ctx context.Context, tx *sqlx.Tx, task notebookTask, row *note
 		change.Sections = []string{}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO agent_task_notebook_changes(task_id,revision,author,user_id,run_id,generation,step_sequence,step_label,sections,summary) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		task.ID, row.Revision, change.Author, change.UserID, change.RunID, generation, sequence, notebookStepLabel(ctx, tx, task), pq.Array(change.Sections), truncateBytes(strings.Join(strings.Fields(change.Summary), " "), 500)); err != nil {
+		task.ID, row.Revision, change.Author, change.UserID, change.RunID, generation, sequence, "", pq.Array(change.Sections), truncateBytes(strings.Join(strings.Fields(change.Summary), " "), 500)); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM agent_task_notebook_changes WHERE task_id=$1 AND revision<=$2`, task.ID, row.Revision-notebookHistoryKept)
@@ -227,31 +207,6 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// setNotebookPlan stores the plan a planning step produced (written by its
-// agent) or forgets the plan of a planning step that failed. Either way the
-// steps of an earlier plan go: only steps the same attempt wrote stay.
-func setNotebookPlan(ctx context.Context, tx *sqlx.Tx, taskID uuid.UUID, plan string) error {
-	task, err := notebookTaskOf(ctx, tx, taskID)
-	if err != nil || task == nil {
-		return err
-	}
-	row, notebook, err := lockNotebook(ctx, tx, *task)
-	if err != nil {
-		return err
-	}
-	before, _ := json.Marshal(notebook.Plan)
-	notebook.SetPlan(plan, task.RunID.String())
-	after, _ := json.Marshal(notebook.Plan)
-	if string(before) == string(after) || !notebookFits(notebook) {
-		return nil
-	}
-	change := domain.NotebookChange{Author: domain.NotebookAuthorAgent, Sections: []string{"plan"}, Summary: "the planning step's plan"}
-	if plan == "" {
-		change.Author, change.Summary = domain.NotebookAuthorKuayle, "the planning step failed; its plan and steps were dropped"
-	}
-	return saveNotebook(ctx, tx, *task, row, notebook, change)
 }
 
 // recordNotebookUpdates validates and merges the notebook updates an agent
@@ -369,7 +324,7 @@ func (r *DevMachineRepository) RecordNotebookFallback(ctx context.Context, runID
 		problem = *run.Problem
 	}
 	note := domain.NotebookNotUpdated(problem)
-	if notebook.AddKuayleDone(summary, notebookStepLabel(ctx, tx, *task)) && notebookFits(notebook) {
+	if notebook.AddKuayleDone(summary, "") && notebookFits(notebook) {
 		change := domain.NotebookChange{Author: domain.NotebookAuthorKuayle, RunID: &runID, Sections: []string{"done"}, Summary: note}
 		if err = saveNotebook(ctx, tx, *task, row, notebook, change); err != nil {
 			return "", err

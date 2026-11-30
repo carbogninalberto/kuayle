@@ -155,10 +155,7 @@ func TestPIDLimitRetryKeepsTheWorkflowPosition(t *testing.T) {
 	require.Equal(t, before.WorkflowIterations, restarted.WorkflowIterations, "no iteration is used")
 	var steps int
 	require.NoError(t, f.db.Get(&steps, `SELECT count(*) FROM agent_task_workflow_steps WHERE task_id=$1`, f.task.ID))
-	require.Equal(t, 2, steps, "a retry enters no step")
-	step := f.step(restarted.WorkflowSequence)
-	require.EqualValues(t, restarted.Generation, *step.Generation, "the open step follows the new attempt")
-	require.Nil(t, step.FinishedAt)
+	require.Zero(t, steps, "a retry enters no step")
 
 	handoff, err := f.repo.PreviousAttempt(f.ctx, restarted)
 	require.NoError(t, err)

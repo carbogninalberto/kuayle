@@ -29,15 +29,12 @@
 		BadgeCheck,
 		CirclePause,
 		Pause,
-		CircleArrowUp,
-		Workflow,
 		FileDown
 	} from '@lucide/svelte';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog/index.js';
 	import TaskActions from './TaskActions.svelte';
 	import TaskMessages from '$lib/features/agent-messages/TaskMessages.svelte';
 	import TaskPath from './TaskPath.svelte';
-	import WorkflowContinueDialog from './WorkflowContinueDialog.svelte';
 	import AgentTranscript from './AgentTranscript.svelte';
 	import TaskMenu from './TaskMenu.svelte';
 	import AgentLogo from '$lib/features/agents/AgentLogo.svelte';
@@ -50,7 +47,6 @@
 	import type { TaskAction, TaskMenuEntry } from './task-actions';
 	import { roomBlocker, decisionAnchor } from './task-room';
 	import { canResume, workflowPause } from './workflow-pause';
-	import { mayHaveWorkflowUpdate, workflowUpdate } from './workflow-switch';
 	import { useTerminalDock } from '$lib/features/dev-machines/terminal-dock-context.svelte';
 	import { agentSessionCommand, resumableStates } from './agent-session';
 	import { taskTone, toneDot, toneText } from './task-tone';
@@ -60,7 +56,6 @@
 	import {
 		agentTasks,
 		type AgentTask,
-		type WorkflowSwitch,
 		type AgentSession,
 		type PublicationView,
 		type TaskSignal,
@@ -69,7 +64,6 @@
 	} from '$lib/api/agent-tasks';
 	import type { AgentRun, AppPort, DevMachineLogChunk } from '$lib/types/dev-machine';
 	import { listMachinePorts } from '$lib/api/dev-machines';
-	import { workflows } from '$lib/api/workflows';
 	import { portName, taskAppPorts } from '$lib/features/dev-machines/app-ports';
 	import { openAppPort } from '$lib/features/dev-machines/open-app-port';
 	import { getErrorMessage } from '$lib/features/toast/toast';
@@ -140,63 +134,10 @@
 		pause !== 'paused' && ['preparing', 'running', 'validating', 'publishing', 'cancelling'].includes(task.state)
 	);
 	const failed = $derived(pause !== 'paused' && ['failed', 'blocked'].includes(task.state));
-	const enteringWorkflow = $derived(task.workflow_status === 'entering');
 	const canCancel = $derived(!['completed', 'cancelled'].includes(task.state));
-	const canRetry = $derived(!enteringWorkflow && ['failed', 'blocked', 'awaiting_review'].includes(task.state));
-	// Work awaiting review can be accepted in Kuayle without merging, except at
-	// its workflow's ship approval: there accepting approves it and Kuayle
-	// merges (KUA-216). Whether the task waits there is the server's to say,
-	// so the card asks before the confirmation names what will happen.
-	const canAccept = $derived(task.state === 'awaiting_review' && task.kind !== 'review' && !enteringWorkflow);
-	const mayShip = $derived(!!task.workflow_version_id && task.workflow_status === 'waiting');
-	let acceptOpen = $state(false),
-		acceptShip = $state(false);
-	// A newer version of the task's workflow, which its creator can move it
-	// to. Asked again whenever the task changes state or version: a task is
-	// moved while it is paused or waiting.
-	let switchPlan = $state<WorkflowSwitch | null>(null),
-		switchOpen = $state(false),
-		continueOpen = $state(false);
-	let menuTrigger = $state<HTMLButtonElement | null>(null);
-	const update = $derived(workflowUpdate(switchPlan));
-	$effect(() => {
-		void [task.state, task.workflow_version_id, task.workflow_status, task.workflow_paused_at];
-		if (!mayHaveWorkflowUpdate(task)) {
-			switchPlan = null;
-			return;
-		}
-		let stale = false;
-		agentTasks
-			.workflowSwitch(chat.slug, task.id)
-			.then((plan) => {
-				if (!stale && !disposed) switchPlan = plan;
-			})
-			.catch(() => {
-				// Not being able to ask is not worth an alert: the action is absent.
-				if (!stale && !disposed) switchPlan = null;
-			});
-		return () => {
-			stale = true;
-		};
-	});
-	async function moveToNewestVersion() {
-		if (busy) return;
-		busy = true;
-		error = '';
-		try {
-			const moved = await agentTasks.switchWorkflow(chat.slug, task.id);
-			if (disposed) return;
-			switchPlan = null;
-			chat.acceptTask(moved.task);
-		} catch (e) {
-			failure(e);
-		} finally {
-			if (!disposed) {
-				busy = false;
-				switchOpen = false;
-			}
-		}
-	}
+	const canRetry = $derived(['failed', 'blocked', 'awaiting_review'].includes(task.state));
+	const canAccept = $derived(task.state === 'awaiting_review' && task.kind !== 'review');
+	let acceptOpen = $state(false);
 	// Each manual check owns its own runtime service; never attribute its
 	// output to the native harness or the harness output to the check.
 	const checkIds = $derived(new Set(manualChecks.map((check) => check.id)));
@@ -577,29 +518,6 @@
 			if (!disposed) busy = false;
 		}
 	}
-	async function openAccept() {
-		if (busy) return;
-		acceptShip = false;
-		if (mayShip) {
-			busy = true;
-			error = '';
-			try {
-				const view = await workflows.task(chat.slug, task.id);
-				if (disposed) return;
-				acceptShip = !!view?.ship_merge;
-			} catch (e) {
-				failure(e);
-				return;
-			} finally {
-				if (!disposed) busy = false;
-			}
-		}
-		acceptOpen = true;
-	}
-	// Accepting completes the attempt the user reviewed; the pull request stays
-	// open and unmerged. A newer attempt or a merge in between refuses it. At a
-	// ship approval the server approves instead, and the task stays awaiting
-	// review until Kuayle merged.
 	async function accept() {
 		acceptOpen = false;
 		if (busy) return;
@@ -627,7 +545,7 @@
 	// directly beside (or instead of) the agent.
 	const dock = useTerminalDock();
 	// A recorded approval shows the task is ready to merge; merging completes it.
-	const approver = $derived(task.state === 'awaiting_review' && !enteringWorkflow ? approvedBy(signals, task.run_id) : undefined);
+	const approver = $derived(task.state === 'awaiting_review' ? approvedBy(signals, task.run_id) : undefined);
 	const tone = $derived(approver ? 'success' : pause === 'paused' ? 'warning' : taskTone(task.state));
 	// Paused by the agent's usage limit, or because the provider account has
 	// no credit left: the alert below explains it.
@@ -640,7 +558,7 @@
 				? m['tasks.state.paused']()
 				: pause === 'pausing'
 					? m['tasks.pausing']()
-					: taskLabel(enteringWorkflow ? 'queued' : task.state)
+					: taskLabel(task.state)
 	);
 	// The path says why a task waits or stopped, on the step it happened at.
 	let pathSaysReason = $state(false);
@@ -778,9 +696,9 @@
 				id: 'accept',
 				icon: BadgeCheck,
 				label: m['tasks.accept'](),
-				title: mayShip ? m['tasks.accept_workflow_help']() : m['tasks.accept_help'](),
+				title: m['tasks.accept_help'](),
 				disabled: busy,
-				onclick: () => void openAccept(),
+				onclick: () => (acceptOpen = true),
 				group: resumable ? 'more' : 'main',
 				variant: resumable ? undefined : 'primary'
 			});
@@ -872,25 +790,6 @@
 					label: mode === 'now' ? m['tasks.pause_now']() : m['tasks.pause_after_step'](),
 					onclick: () => void pauseAction(() => agentTasks.pause(chat.slug, task.id, mode))
 				}))
-			});
-		if (update.kind !== 'none')
-			list.push({
-				id: 'workflow-update',
-				icon: CircleArrowUp,
-				label: m['tasks.workflow_update']({ version: update.version }),
-				group: 'more',
-				disabled: busy,
-				onclick: () => (switchOpen = true)
-			});
-		if (switchPlan && (pause === 'paused' || (task.state === 'awaiting_review' && task.workflow_status === 'waiting')))
-			list.push({
-				id: 'workflow-continue',
-				icon: Workflow,
-				label: m['tasks.workflow_continue_menu'](),
-				group: 'more',
-				disabled: busy,
-				movesFocus: true,
-				onclick: () => (continueOpen = true)
 			});
 		if (canCancel)
 			list.push({
@@ -1026,7 +925,7 @@
 					>{/if}
 			</div>
 		</div>
-		{#if expanded}<TaskMenu {actions} bind:trigger={menuTrigger} />{/if}
+		{#if expanded}<TaskMenu {actions} />{/if}
 	</div>
 	{#if expanded}<div class="mt-2 space-y-2.5 pl-[26px]">
 			{#if blocker}<a
@@ -1257,56 +1156,22 @@
 			{#if error}<p role="alert" class="text-sm text-destructive">{error}</p>
 				<Button variant="ghost" size="sm" onclick={() => void refresh()}>{m['tasks.refresh']()}</Button>{/if}
 		</div>{/if}
-	<WorkflowContinueDialog
-		bind:open={continueOpen}
-		slug={chat.slug}
-		taskId={task.id}
-		oncontinued={(moved) => chat.acceptTask(moved)}
-		returnFocus={() => menuTrigger?.focus()}
-	/>
-	<AlertDialog.Root bind:open={switchOpen}>
-		<AlertDialog.Content>
-			<AlertDialog.Header>
-				<AlertDialog.Title
-					>{update.kind === 'none' ? '' : m['tasks.workflow_update_title']({ version: update.version })}</AlertDialog.Title
-				>
-				<AlertDialog.Description>
-					{#if update.kind === 'ready'}{m['tasks.workflow_update_desc']({ step: update.step })}
-					{:else if update.kind === 'pause_first'}{m['tasks.workflow_update_pause_first']()}
-					{:else if update.kind === 'step_removed'}{m['tasks.workflow_update_step_removed']({
-							version: update.version,
-							current: update.current
-						})}
-					{:else if update.kind === 'step_changed'}{m['tasks.workflow_update_step_changed']({
-							version: update.version,
-							current: update.current
-						})}{/if}
-				</AlertDialog.Description>
-			</AlertDialog.Header>
-			<AlertDialog.Footer>
-				<AlertDialog.Cancel>{update.kind === 'ready' ? m['common.cancel']() : m['common.close']()}</AlertDialog.Cancel>
-				{#if update.kind === 'ready'}<AlertDialog.Action disabled={busy} onclick={() => void moveToNewestVersion()}
-						>{m['tasks.workflow_update_confirm']()}</AlertDialog.Action
-					>{/if}
-			</AlertDialog.Footer>
-		</AlertDialog.Content>
-	</AlertDialog.Root>
 	<AlertDialog.Root bind:open={acceptOpen}>
 		<AlertDialog.Content>
 			<AlertDialog.Header>
 				<AlertDialog.Title
-					>{(acceptShip ? m['tasks.accept_ship_title'] : m['tasks.accept_title'])({
+					>{m['tasks.accept_title']({
 						identifier: chat.issue?.identifier ?? m['tasks.this_task']()
 					})}</AlertDialog.Title
 				>
 				<AlertDialog.Description data-testid="task-accept-description"
-					>{acceptShip ? m['tasks.accept_ship_desc']() : m['tasks.accept_desc']()}</AlertDialog.Description
+					>{m['tasks.accept_desc']()}</AlertDialog.Description
 				>
 			</AlertDialog.Header>
 			<AlertDialog.Footer>
 				<AlertDialog.Cancel>{m['common.cancel']()}</AlertDialog.Cancel>
 				<AlertDialog.Action disabled={busy} onclick={() => void accept()}
-					>{acceptShip ? m['tasks.accept_ship_confirm']() : m['tasks.accept_confirm']()}</AlertDialog.Action
+					>{m['tasks.accept_confirm']()}</AlertDialog.Action
 				>
 			</AlertDialog.Footer>
 		</AlertDialog.Content>

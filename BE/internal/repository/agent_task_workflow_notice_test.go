@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -14,39 +13,19 @@ import (
 
 // publishingWorkflowTask is a task on the review loop workflow whose
 // implementing step finished and whose pull request is being published.
-func publishingWorkflowTask(t *testing.T) (*sqlx.DB, *AgentTaskRepository, context.Context, domain.WorkflowGraph, *domain.AgentTask) {
+func publishingWorkflowTask(t *testing.T) (*sqlx.DB, *AgentTaskRepository, context.Context, *domain.AgentTask) {
 	t.Helper()
-	db, repo, ctx, legacy, fixture := taskRecoveryFixture(t)
-	_, err := db.Exec(`UPDATE agent_tasks SET state='completed' WHERE id=$1`, legacy.ID)
+	f := newPauseFixture(t)
+	db, repo, ctx, claimed, task, ws := f.db, f.repo, f.ctx, f.claimed, f.task, f.ws
+	f.exec(`UPDATE dev_machine_agent_runs SET status='succeeded',completed_at=now(),exit_code=0 WHERE id=$1`, task.RunID)
+	moved, err := repo.ApplyPipeline(ctx, *claimed, f.toPublish(task))
 	require.NoError(t, err)
-	ws := legacy.WorkspaceID
-	workflows := NewWorkflowRepository(db)
-	implementer, reviewer := builtinIDs(t, workflows, ws)
-	graph := domain.ReviewLoopWorkflowGraph(implementer, reviewer)
-	raw, err := json.Marshal(graph)
-	require.NoError(t, err)
-	created, err := workflows.CreateWorkflow(ctx, ws, fixture.userID, "Review loop", "", raw, "created")
-	require.NoError(t, err)
-	chosen := created.ID.String()
-	version, err := workflows.ResolveWorkflow(ctx, ws, legacy.IssueID, &chosen)
-	require.NoError(t, err)
-	task, err := repo.Create(ctx, ws, *legacy.ConversationID, domain.AgentTaskRequest{RequestID: uuid.New(), Prompt: "Add dark mode", Provider: "claude-code", Workflow: version})
-	require.NoError(t, err)
-	claimed := prepareTaskStart(t, db, repo, ctx, *task, fixture)
-	_, err = repo.Start(ctx, *claimed)
-	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE dev_machine_agent_runs SET status='succeeded',completed_at=now(),exit_code=0 WHERE id=$1`, task.RunID)
-	require.NoError(t, err)
-	toPublish := graph.Decide(task.Cursor(), domain.WorkflowAgentFinished, time.Now(), nil)
-	moved, err := repo.ApplyWorkflow(ctx, *claimed, WorkflowApply{Sequence: 2, Outcome: domain.WorkflowAgentFinished, Moves: []WorkflowMove{{Decision: toPublish}}, Entry: WorkflowEntry{Kind: WorkflowEnterPublish, Reason: "Workflow · " + toPublish.Reason}})
-	require.NoError(t, err)
-	require.Equal(t, "publishing", moved.State)
-	_, err = db.Exec(`INSERT INTO dev_machine_git_refs(workspace_id,machine_id,agent_run_id,ref_type,repository_full_name,ref_name,commit_sha,pull_request_number,url,source) VALUES
- ($1,$2,$3,'pull_request','fixture/repo','kuayle/wf',NULL,7,'https://github.com/fixture/repo/pull/7','published'),
- ($1,$2,$3,'commit','fixture/repo','kuayle/wf','0123456789abcdef0123456789abcdef01234567',NULL,NULL,'published')`, ws, *claimed.MachineID, task.RunID)
+	_, err = db.Exec(`INSERT INTO dev_machine_git_refs(workspace_id,machine_id,agent_run_id,issue_id,ref_type,repository_full_name,ref_name,commit_sha,pull_request_number,url,source) VALUES
+ ($1,$2,$3,$4,'pull_request','fixture/repo','kuayle/wf',NULL,7,'https://github.com/fixture/repo/pull/7','published'),
+ ($1,$2,$3,$4,'commit','fixture/repo','kuayle/wf','0123456789abcdef0123456789abcdef01234567',NULL,NULL,'published')`, ws, *claimed.MachineID, task.RunID, task.IssueID)
 	require.NoError(t, err)
 	claimed.WorkflowSequence, claimed.WorkflowNode, claimed.WorkflowVisits = moved.WorkflowSequence, moved.WorkflowNode, moved.WorkflowVisits
-	return db, repo, ctx, graph, claimed
+	return db, repo, ctx, moved
 }
 
 // claimTaskNotices claims the pending notices and returns this task's: other
@@ -68,28 +47,26 @@ func claimTaskNotices(t *testing.T, repo *AgentTaskRepository, ctx context.Conte
 // that waits for a person, also when the task already waited (for its agent
 // review, for CI) and so records no transition; those waits need nobody.
 func TestWorkflowNotifiesWhenAStepWaitsForAPerson(t *testing.T) {
-	_, repo, ctx, graph, claimed := publishingWorkflowTask(t)
+	_, repo, ctx, claimed := publishingWorkflowTask(t)
 	now := time.Now()
-	apply := func(outcome, wantNode string, entry WorkflowEntry) *domain.AgentTask {
+	apply := func(wantNode string, entry WorkflowEntry) *domain.AgentTask {
 		t.Helper()
-		decision := graph.Decide(claimed.Cursor(), outcome, now, nil)
-		require.Equal(t, wantNode, decision.To.ID)
-		entry.Reason = "Workflow · " + decision.Reason
-		moved, err := repo.ApplyWorkflow(ctx, *claimed, WorkflowApply{Sequence: claimed.WorkflowSequence, Outcome: outcome, Moves: []WorkflowMove{{Decision: decision}}, Entry: entry})
+		entry.Reason = "Waiting at " + wantNode
+		moved, err := repo.ApplyPipeline(ctx, *claimed, PipelineApply{Sequence: claimed.WorkflowSequence, Phase: wantNode, Entry: entry})
 		require.NoError(t, err)
 		require.Equal(t, "awaiting_review", moved.State)
 		claimed.WorkflowSequence, claimed.WorkflowNode, claimed.WorkflowVisits = moved.WorkflowSequence, moved.WorkflowNode, moved.WorkflowVisits
 		return moved
 	}
 
-	apply(domain.WorkflowPublished, "review", WorkflowEntry{Kind: WorkflowEnterReview, Review: &domain.AgentReviewRequest{Provider: "codex", Focus: "Be strict."}})
+	apply("review", WorkflowEntry{Kind: WorkflowEnterWait})
 	require.Empty(t, claimTaskNotices(t, repo, ctx, claimed.ID), "an agent reviews; nobody is needed yet")
 
-	apply(domain.WorkflowReviewApproved, "ci", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now})
+	apply("ci", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now})
 	require.Empty(t, claimTaskNotices(t, repo, ctx, claimed.ID), "CI is pending; nobody is needed yet")
 
 	// The task already is awaiting_review, so this records no transition.
-	moved := apply(domain.WorkflowChecksPassed, "ship", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now, NeedsPerson: true})
+	moved := apply("ship", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now, NeedsPerson: true})
 	notices := claimTaskNotices(t, repo, ctx, claimed.ID)
 	require.Len(t, notices, 1)
 	require.Equal(t, "awaiting_review", notices[0].State)
@@ -101,13 +78,8 @@ func TestWorkflowNotifiesWhenAStepWaitsForAPerson(t *testing.T) {
 // Entering the CI wait from publishing is a transition into awaiting_review,
 // but only CI is pending: it is not announced as ready for review.
 func TestWorkflowCIWaitDoesNotAskForReview(t *testing.T) {
-	_, repo, ctx, graph, claimed := publishingWorkflowTask(t)
-	publish, _ := graph.Node("publish")
-	ci, _ := graph.Node("ci")
-	now := time.Now()
-	moved, err := repo.ApplyWorkflow(ctx, *claimed, WorkflowApply{Sequence: claimed.WorkflowSequence, Outcome: domain.WorkflowPublished,
-		Moves: []WorkflowMove{{Decision: domain.WorkflowDecision{From: publish, To: ci, Reason: "Open pull request → CI"}}},
-		Entry: WorkflowEntry{Kind: WorkflowEnterWait, Reason: "Workflow · Open pull request → CI; waiting for CI on the pull request", WakeAt: &now}})
+	_, repo, ctx, claimed := publishingWorkflowTask(t)
+	moved, err := repo.ApplyPipeline(ctx, *claimed, PipelineApply{Sequence: claimed.WorkflowSequence, Phase: "ci", Entry: WorkflowEntry{Kind: WorkflowEnterWait, Reason: "Waiting for CI"}})
 	require.NoError(t, err)
 	require.Equal(t, "awaiting_review", moved.State)
 	require.Empty(t, claimTaskNotices(t, repo, ctx, claimed.ID))

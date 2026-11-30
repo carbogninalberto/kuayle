@@ -2,7 +2,6 @@ package domain
 
 import (
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -56,65 +55,8 @@ func orchestratedProfiles() (planner, implementer, reviewer uuid.UUID, profiles 
 	return planner, implementer, reviewer, profiles
 }
 
-// KUA-215: an iteration is one round of work. The orchestrator's plan and the
-// agent step it hands off to are one iteration, so a budget of 8 allows 8
-// rounds of review, not 4.
-func TestAPlanAndTheStepItHandsOffToAreOneIteration(t *testing.T) {
-	planner, implementer, reviewer, profiles := orchestratedProfiles()
-	g := orchestratedGraph(planner, implementer, reviewer)
-	require.Empty(t, ValidateWorkflowGraph(g, profiles))
-	now := time.Now()
-	// The task starts on the orchestrator: delegation's iteration.
-	cursor := &WorkflowCursor{Node: "start", Visits: map[string]int{}, StartedAt: now}
-	walk(t, g, profiles, cursor, now, WorkflowElse)
-	require.Equal(t, 1, cursor.Iterations)
-	for round := 1; round < 8; round++ {
-		d := walk(t, g, profiles, cursor, now, WorkflowAgentFinished)
-		require.Equal(t, "agent-1", d.To.ID)
-		require.False(t, g.StartsIteration(d, profiles), "the implementer continues the orchestrator's round")
-		walk(t, g, profiles, cursor, now, WorkflowAgentFinished)
-		walk(t, g, profiles, cursor, now, WorkflowPublished)
-		d = walk(t, g, profiles, cursor, now, WorkflowReviewChangesRequested)
-		require.Empty(t, d.Limit, "round %d", round)
-		require.Equal(t, round+1, cursor.Iterations, "one iteration per round of review")
-	}
-	// The eighth round still hands its plan on: a round started is finished
-	// within the budget.
-	d := walk(t, g, profiles, cursor, now, WorkflowAgentFinished)
-	require.Empty(t, d.Limit)
-	walk(t, g, profiles, cursor, now, WorkflowAgentFinished)
-	walk(t, g, profiles, cursor, now, WorkflowPublished)
-	d = g.Decide(*cursor, WorkflowReviewChangesRequested, now, profiles)
-	require.Equal(t, WorkflowLimitIterations, d.Limit, "a ninth round would exceed 8")
-	require.Equal(t, "implement", d.To.ID)
-
-	// After the ship approval the last agent step is a round of its own.
-	ship := WorkflowCursor{Node: "ship", Visits: map[string]int{}, Iterations: 8}
-	require.Equal(t, WorkflowLimitIterations, g.Decide(ship, WorkflowApprovalApproved, now, profiles).Limit)
-	ship.Iterations = 7
-	require.Empty(t, g.Decide(ship, WorkflowApprovalApproved, now, profiles).Limit)
-}
-
-// An agent step entered after an agent step failed starts a new iteration:
-// a retry is new work. A finished implementer handing on to another is not.
-// The templates, whose loops all pass through a check, a review or a person,
-// count as before.
-func TestARetryAfterAFailedAgentIsANewIteration(t *testing.T) {
-	implementer, reviewer, profiles := exampleProfiles()
-	g := FullCycleWorkflowGraph(implementer, reviewer)
-	implement, _ := g.Node("implement")
-	require.True(t, g.StartsIteration(WorkflowDecision{From: implement, Outcome: WorkflowAgentFailed, To: implement}, profiles))
-	require.False(t, g.StartsIteration(WorkflowDecision{From: implement, Outcome: WorkflowAgentFinished, To: implement}, profiles))
-	review, _ := g.Node("review")
-	require.True(t, g.StartsIteration(WorkflowDecision{From: review, Outcome: WorkflowReviewChangesRequested, To: implement}, profiles))
-	require.False(t, g.StartsIteration(WorkflowDecision{From: implement, Outcome: WorkflowAgentFinished, To: review}, profiles), "a review is no iteration")
-	ship, _ := g.Node("ship")
-	require.True(t, g.StartsIteration(WorkflowDecision{From: ship, Outcome: WorkflowBranchConflict, To: implement}, profiles), "a send-back is a new round")
-}
-
-// KUA-216: an approval reached after CI passed whose approved path runs
-// through agent steps to done is the ship approval; a plan's approval, which
-// also leads to agents, is not.
+// In a legacy graph, the path from passing CI through approval and agent
+// steps to done identifies a merge after those agents finish (KUA-216).
 func TestAnApprovalBeforeAgentStepsThatEndDoneIsTheShipApproval(t *testing.T) {
 	planner, implementer, reviewer, profiles := orchestratedProfiles()
 	g := orchestratedGraph(planner, implementer, reviewer)

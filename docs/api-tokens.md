@@ -266,8 +266,6 @@ authentication.
 | POST | `/api/workspaces/:slug/agent-tasks/:taskId/terminal` | session only | Agent runs, logs, diffs, prompts and runtime mutations can expose code or credentials and act as the user. |
 | GET | `/api/workspaces/:slug/agent-tasks/:taskId/workflow` | session only | Agent runs, logs, diffs, prompts and runtime mutations can expose code or credentials and act as the user. |
 | POST | `/api/workspaces/:slug/agent-tasks/:taskId/workflow/decision` | session only | Agent runs, logs, diffs, prompts and runtime mutations can expose code or credentials and act as the user. |
-| GET | `/api/workspaces/:slug/agent-tasks/:taskId/workflow/switch` | session only | Agent runs, logs, diffs, prompts and runtime mutations can expose code or credentials and act as the user. |
-| POST | `/api/workspaces/:slug/agent-tasks/:taskId/workflow/switch` | session only | Agent runs, logs, diffs, prompts and runtime mutations can expose code or credentials and act as the user. |
 | GET | `/api/workspaces/:slug/agent-tasks/board` | token | agent_tasks:read |
 | GET | `/api/workspaces/:slug/agents` | session only | Agent profiles, workflows and memory are authored with AI and audited as person decisions. |
 | PUT | `/api/workspaces/:slug/agents/:agentId` | session only | Agent profiles, workflows and memory are authored with AI and audited as person decisions. |

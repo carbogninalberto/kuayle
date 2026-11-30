@@ -20,9 +20,7 @@ import (
 //     that could not read its branch records none);
 //   - CI: the check suites webhooks reported on that head, for the task;
 //   - the approval: when a person approved the merge Kuayle is carrying out
-//     now, at the task's current workflow step or as an assistant merge
-//     waiting for checks. A failed merge waits for a person again and is
-//     not counted. On a pipeline, the owner's approval in the tick's memory
+//     in an assistant merge waiting for checks. On a pipeline, the owner's approval
 //     (pipeline_state: "approved", and the "approved" and "head_sha" facts
 //     it last posted) counts while the tick holds it for the board's head,
 //     from when its room last heard it hold.
@@ -31,9 +29,7 @@ const boardColumns = `t.id,t.issue_id,t.state,t.workflow_node,t.workflow_status,
  COALESCE(k.base_branch,'') AS base_branch,COALESCE(head.sha,'') AS head_sha,
  COALESCE((SELECT r.changed_files FROM dev_machine_agent_runs r WHERE r.task_id=t.id AND r.workspace_id=t.workspace_id AND jsonb_typeof(r.changed_files)='array' AND r.changed_files<>'[]'::jsonb ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'[]') AS changed_files,
  COALESCE((SELECT jsonb_agg(DISTINCT s.outcome) FROM agent_task_signals s WHERE s.task_id=t.id AND s.kind='ci' AND s.head_sha=head.sha AND s.head_sha<>''),'[]') AS ci_outcomes,
- COALESCE((SELECT (w.merge->>'since')::timestamptz FROM agent_task_workflow_steps w WHERE w.task_id=t.id AND w.sequence=t.workflow_sequence AND w.finished_at IS NULL
-   AND w.merge IS NOT NULL AND COALESCE(w.merge->>'failure','')='' AND NOT COALESCE((w.merge->>'deferred')::boolean,false)),
-  (SELECT (a.payload->'wait'->>'since')::timestamptz FROM conversation_approvals a WHERE a.status='waiting_checks' AND a.action='merge_pull_request'
+ COALESCE((SELECT (a.payload->'wait'->>'since')::timestamptz FROM conversation_approvals a WHERE a.status='waiting_checks' AND a.action='merge_pull_request'
    AND a.issue_id=t.issue_id AND a.payload->>'task_id'=t.id::text ORDER BY a.created_at DESC LIMIT 1),
   (SELECT max(m.created_at) FROM task_messages m WHERE t.pipeline AND COALESCE(t.pipeline_state->'approved'->>'head','')<>''
    AND t.pipeline_state->'facts'->'approved'='true'::jsonb AND t.pipeline_state->'facts'->>'head_sha'=head.sha

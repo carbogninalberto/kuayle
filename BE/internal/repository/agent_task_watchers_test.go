@@ -321,7 +321,7 @@ func claimTaskWatches(t *testing.T, repo *AgentTaskRepository, ctx context.Conte
 // waits for a person, as the creator's review notice does, although that
 // later wait records no new transition.
 func TestWorkflowTaskWatchForReviewWaitsForAPerson(t *testing.T) {
-	db, repo, ctx, graph, claimed := publishingWorkflowTask(t)
+	db, repo, ctx, claimed := publishingWorkflowTask(t)
 	watch := func() (string, bool) {
 		t.Helper()
 		var conversation uuid.UUID
@@ -333,26 +333,24 @@ func TestWorkflowTaskWatchForReviewWaitsForAPerson(t *testing.T) {
 	_, watching := watch()
 	require.True(t, watching)
 	now := time.Now()
-	apply := func(outcome, wantNode string, entry WorkflowEntry) {
+	apply := func(wantNode string, entry WorkflowEntry) {
 		t.Helper()
-		decision := graph.Decide(claimed.Cursor(), outcome, now, nil)
-		require.Equal(t, wantNode, decision.To.ID)
-		entry.Reason = "Workflow · " + decision.Reason
-		moved, err := repo.ApplyWorkflow(ctx, *claimed, WorkflowApply{Sequence: claimed.WorkflowSequence, Outcome: outcome, Moves: []WorkflowMove{{Decision: decision}}, Entry: entry})
+		entry.Reason = "Waiting at " + wantNode
+		moved, err := repo.ApplyPipeline(ctx, *claimed, PipelineApply{Sequence: claimed.WorkflowSequence, Phase: wantNode, Entry: entry})
 		require.NoError(t, err)
 		require.Equal(t, "awaiting_review", moved.State)
 		claimed.WorkflowSequence, claimed.WorkflowNode, claimed.WorkflowVisits = moved.WorkflowSequence, moved.WorkflowNode, moved.WorkflowVisits
 	}
 
-	apply(domain.WorkflowPublished, "review", WorkflowEntry{Kind: WorkflowEnterReview, Review: &domain.AgentReviewRequest{Provider: "codex", Focus: "Be strict."}})
+	apply("review", WorkflowEntry{Kind: WorkflowEnterWait})
 	require.Empty(t, claimTaskWatches(t, repo, ctx, claimed.ID), "an agent reviews; the task is not ready for a person yet")
-	apply(domain.WorkflowReviewApproved, "ci", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now})
+	apply("ci", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now})
 	require.Empty(t, claimTaskWatches(t, repo, ctx, claimed.ID), "CI is pending; the task is not ready for a person yet")
 	state, watching := watch()
 	require.True(t, watching, "waiting for CI is not ready for review yet, so it can be watched")
 	require.Equal(t, "awaiting_review", state)
 
-	apply(domain.WorkflowChecksPassed, "ship", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now, NeedsPerson: true})
+	apply("ship", WorkflowEntry{Kind: WorkflowEnterWait, WakeAt: &now, NeedsPerson: true})
 	watches := claimTaskWatches(t, repo, ctx, claimed.ID)
 	require.Len(t, watches, 2, "the person wait pings both watchers")
 	for _, watch := range watches {

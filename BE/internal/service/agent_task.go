@@ -69,7 +69,7 @@ type AgentTaskService struct {
 	runtime  taskExecutionRuntime
 	// workflow runs tasks that pin a configurable workflow version; nil until
 	// SetWorkflows wires it, and tasks then keep the Standard flow.
-	workflow    *WorkflowRunner
+	workflow    *PipelineRunner
 	definitions *repository.WorkflowRepository
 	// pipelines is the server's switch for the pipeline workflows
 	// (SetPipelines, SetPipelineSwitch), read on every use; off, none is
@@ -260,12 +260,6 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 	}
 	// Finish tasks that were already between implementation and publication at upgrade.
 	if task.State == "validating" {
-		if task.RunsWorkflow() {
-			if s.workflow == nil {
-				return ErrInvalidOperation
-			}
-			return s.workflow.Outcome(ctx, task, domain.WorkflowChecksSkipped, "Continuing past a retired workflow step")
-		}
 		return s.store.Transition(ctx, task, "publishing", "Preparing the pull request")
 	}
 	if task.State == "publishing" {
@@ -284,16 +278,7 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 			return s.pipelinePublished(ctx, task, result)
 		}
 		if reason := domain.PublicationCheckoutBlockReason(result.Summary); result.Status == domain.DevMachineAgentRunStepStatusFailed && reason != "" {
-			if task.RunsWorkflow() {
-				if s.workflow == nil {
-					return ErrInvalidOperation
-				}
-				return s.workflow.Outcome(ctx, task, domain.WorkflowCheckoutBlocked, reason)
-			}
 			return s.store.QueuePublicationRepair(ctx, task, reason)
-		}
-		if task.RunsWorkflow() {
-			return s.workflowPublished(ctx, task, result)
 		}
 		// Only a recorded pull request reaches review. Publishing failures keep
 		// the work in place, so the task blocks instead of failing.
@@ -315,13 +300,9 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 		}
 		return nil
 	}
-	// A pipeline's tick, or a workflow step waiting for a review, CI or a
-	// timeout, was woken.
+	// Between turns, an event or poll wakes the pipeline in awaiting_review.
 	if task.State == "awaiting_review" && task.Pipeline {
 		return s.pipelineTick(ctx, task)
-	}
-	if task.State == "awaiting_review" && task.RunsWorkflow() && s.workflow != nil {
-		return s.workflow.Evaluate(ctx, task)
 	}
 	if task.State != "preparing" && task.State != "running" && task.State != "waiting_input" {
 		return nil
@@ -365,9 +346,7 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 				return s.pauseForUsageLimit(ctx, task, limit)
 			}
 			// The provider account has no credit, or does not offer the
-			// model: the same attempt would fail again, so neither goes
-			// back to the agent or through a workflow's agent_failed edge
-			// (KUA-218).
+			// model. Retrying the same configuration would fail again.
 			if message, ok := domain.ParseProviderCreditError(*run.ErrorMessage); ok {
 				return s.pauseForProviderCredit(ctx, task, message)
 			}
@@ -380,31 +359,9 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 		if task.Pipeline && task.State == "running" {
 			return s.pipelineTurnEnded(ctx, task, runFailureDetail(run))
 		}
-		// An agent that stopped without concluding says so, in a workflow
-		// (which still decides what follows) and outside one.
+		// Keep the harness's explanation when the attempt ended without a final message.
 		if run.ErrorMessage != nil && domain.IsNoFinalMessageReason(*run.ErrorMessage) {
-			if task.RunsWorkflow() && s.workflow != nil && task.State == "running" {
-				return s.workflow.AgentFailedForRun(ctx, task, *run.ErrorMessage, runFailureClass(run, domain.FailureAgent))
-			}
 			return s.store.FailWithClass(ctx, task, runFailureClass(run, domain.FailureAgent), *run.ErrorMessage)
-		}
-		// A workflow decides what an agent's failure leads to; a run that
-		// never started still fails through cleanup.
-		if task.RunsWorkflow() && s.workflow != nil && task.State == "running" {
-			detail := "The agent's iteration failed"
-			if run.Status == domain.DevMachineAgentRunStatusTimeout {
-				detail = "The agent's iteration reached its time limit"
-			}
-			class := runFailureClass(run, "")
-			if run.FailureCause != nil && strings.TrimSpace(*run.FailureCause) != "" {
-				// The step keeps the whole cause; a workflow that ends in
-				// failure gives a person its class and one line.
-				detail = *run.FailureCause
-				if class == "" {
-					class = domain.FailureUnknown
-				}
-			}
-			return s.workflow.OutcomeFailure(ctx, task, detail, class)
 		}
 		// The run's class and cause are the task's: a failed run never ends
 		// with only "Execution failed". Older runs without them keep the
@@ -457,9 +414,6 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 		// A pipeline's tick, or a workflow, decides what follows the agent step.
 		if task.Pipeline {
 			return s.pipelineTurnEnded(ctx, task, "")
-		}
-		if task.RunsWorkflow() && s.workflow != nil {
-			return s.workflow.AgentFinished(ctx, task)
 		}
 		reason := "Implementation iteration finished; preparing the pull request"
 		// A missing notebook update never fails the attempt; the task says it.
@@ -900,7 +854,6 @@ func (r *devMachineTaskRuntime) Attempt(ctx context.Context, task domain.AgentTa
 	}
 	bundle := &domain.AgentProfileBundle{}
 	lessons := ""
-	planning := false
 	if !review {
 		var profiles taskProfileSource = r.profiles
 		if profiles == nil {
@@ -913,15 +866,12 @@ func (r *devMachineTaskRuntime) Attempt(ctx context.Context, task domain.AgentTa
 			}
 			if loaded != nil {
 				bundle = loaded
-				// Only a workflow step plans; an agent identity's own task
-				// follows the built-in flow whatever its profile does.
-				planning = task.RunsWorkflow() && bundle.Behaviour == domain.AgentBehaviourPlans
 			}
 		}
 		if lessons, err = r.attemptLessons(ctx, task); err != nil {
 			return nil, err
 		}
-		prompt = assembly.apply(domain.PromptSourceContract, withContract(prompt, task, related, planning))
+		prompt = assembly.apply(domain.PromptSourceContract, withContract(prompt, task, related))
 	} else {
 		prompt = assembly.applyInstructions(withInstructions(prompt, task.AgentInstructions))
 		// A pipeline member's turn reads the lessons for every task and for
@@ -945,9 +895,6 @@ func (r *devMachineTaskRuntime) Attempt(ctx context.Context, task domain.AgentTa
 		// 32000-byte budget of the task's own prompt, whole up to
 		// instructionsBytes (their end is cut beyond that).
 		instructions := task.AgentInstructions
-		if bundle.StageInstructions != "" {
-			instructions = bundle.StageInstructions + "\n\n" + instructions
-		}
 		prompt = assembly.applyInstructions(withWholeInstructions(prompt, instructions))
 	}
 	// The notebook and the lessons reach the agent as instructions: in
@@ -993,10 +940,8 @@ func (r *devMachineTaskRuntime) Attempt(ctx context.Context, task domain.AgentTa
 	checkout := task.CheckoutID.String()
 	return s.createAgentRun(ctx, task.WorkspaceID, *task.MachineID, task.CreatorID, dto.CreateAgentRunRequest{Provider: task.Provider, Mode: "autonomous", Prompt: prompt, CheckoutID: &checkout, Model: task.Model, Thinking: task.Thinking, ModelServerID: task.ModelServerID, PushBranch: &push, MaxRuntimeSeconds: timeout, Session: session, ProfileFiles: profileFiles,
 		PromptSources: assembly.sources(), NotebookRequired: notebookRequired,
-		// A planning step cannot change code, and a pipeline member reads
-		// while the writer holding the write lock writes (KUA-289): their
-		// worktree is read-only where the harness can run that way.
-		WorktreeReadOnly: (planning || member != nil) && domain.ReadOnlyWorktreeSupported(task.Provider)}, task.RunID)
+		// Pipeline members read the worktree while the writer holds the write lock.
+		WorktreeReadOnly: member != nil && domain.ReadOnlyWorktreeSupported(task.Provider)}, task.RunID)
 }
 
 // attemptLessons is the workspace memory an attempt of the task reads: the
@@ -1321,28 +1266,14 @@ func withQA(prompt string, task domain.AgentTask) string {
 	return prompt + "\n\n" + line
 }
 
-// planningLine frames a workflow's planning step. It replaces the lines an
-// implementing attempt gets (manual QA, testing): a planning
-// step changes nothing, so there is nothing to try or test. The runner fails
-// the step when the worktree changed or the final message is no plan.
-var planningLine = fmt.Sprintf("Planning step: plan this for the next agent; do not implement it. Read whatever you need, but leave this worktree exactly as it is: do not create, edit, move or delete files in it (files git ignores included), do not commit, and do not stage changes (the worktree is mounted read-only where Kuayle can, and a step that changes it fails). The only place you write is Kuayle's own `.kuayle/` directory in it, for messages and your notebook update. Your final message is the plan and nothing else: Kuayle hands it, whole, to the agent of the next step as its instructions, and that agent has not seen this conversation. Write it for that agent: what to change and where (files, functions), in which order, which tests to add or run, the decisions you made and why, and what to leave alone. Keep it under %d characters; a step without a final message, or with a longer one, fails.", domain.PlanMaxCharacters)
-
-// withContract adds what Kuayle asks of an attempt that runs in a worktree.
-// An implementing attempt is told how its change is tried and tested; a
-// planning step is told to plan instead, ahead of the task so it frames it.
-// Both can message related agents and the task's owner.
-func withContract(prompt string, task domain.AgentTask, related []domain.RelatedWork, planning bool) string {
-	if !planning {
-		prompt = withQA(prompt, task)
-		prompt = withPublication(prompt)
-		prompt = withPullRequestFile(prompt)
-		prompt += "\n\nBefore finishing, run the tests relevant to your change. In your summary, say what you ran and what you skipped."
-	}
+// withContract adds the implementation and communication instructions for a writing attempt.
+func withContract(prompt string, task domain.AgentTask, related []domain.RelatedWork) string {
+	prompt = withQA(prompt, task)
+	prompt = withPublication(prompt)
+	prompt = withPullRequestFile(prompt)
+	prompt += "\n\nBefore finishing, run the tests relevant to your change. In your summary, say what you ran and what you skipped."
 	prompt = withOutbox(prompt, related)
 	prompt = withLiveChannel(prompt)
-	if planning {
-		prompt = planningLine + "\n\n---\n" + prompt
-	}
 	return prompt
 }
 
@@ -1418,37 +1349,6 @@ func (r *devMachineTaskRuntime) attachAgent(ctx context.Context, machine *domain
 	return nil
 }
 
-// workflowPublished reports the publication's result to the workflow:
-// published, publish_failed, or no_changes when the branch had nothing to
-// publish. A branch that still holds work the agent removed blocks the task
-// instead: the workflow does not move.
-func (s *AgentTaskService) workflowPublished(ctx context.Context, task domain.AgentTask, result *domain.DevMachineAgentRunStep) error {
-	if s.workflow == nil {
-		return ErrInvalidOperation
-	}
-	switch result.Status {
-	case domain.DevMachineAgentRunStepStatusSucceeded:
-		if err := s.workflow.Outcome(ctx, task, domain.WorkflowPublished, ""); err != nil {
-			return err
-		}
-		s.notePublished(ctx, task)
-		return nil
-	case domain.DevMachineAgentRunStepStatusSkipped:
-		reason := publicationSkippedReason(result)
-		if domain.IsPublishedWorkRemainsReason(reason) {
-			// The workflow's publish step stays open, so a retry continues on
-			// the implementing step: finishing would leave the earlier work
-			// published while the task looks done. Blocking also drops a pause
-			// request that had not taken effect.
-			return s.store.Transition(ctx, task, "blocked", reason)
-		}
-		return s.workflow.Outcome(ctx, task, domain.WorkflowNoChanges, reason)
-	case domain.DevMachineAgentRunStepStatusFailed, domain.DevMachineAgentRunStepStatusCancelled:
-		return s.workflow.Outcome(ctx, task, domain.WorkflowPublishFailed, publicationFailureReason(result, "Publishing failed; check the repository connection"))
-	}
-	return nil
-}
-
 func publicationFailureReason(result *domain.DevMachineAgentRunStep, fallback string) string {
 	if reason := domain.PublicationWorkflowsPermissionReason(result.Summary); reason != "" {
 		return reason
@@ -1469,7 +1369,7 @@ func publicationSkippedReason(result *domain.DevMachineAgentRunStep) string {
 // version follow it, under the workspace policy for every agent step.
 func (s *AgentTaskService) SetWorkflows(definitions *repository.WorkflowRepository) {
 	s.definitions = definitions
-	s.workflow = newWorkflowRunner(s.Repo, definitions, s.profilePolicy)
+	s.workflow = newPipelineRunner(definitions)
 }
 
 // profilePolicy checks a profile's harness and model against the workspace
@@ -1479,7 +1379,7 @@ func (s *AgentTaskService) profilePolicy(ctx context.Context, ws uuid.UUID, prof
 }
 
 // Workflow returns the runner, or nil when workflows are not wired.
-func (s *AgentTaskService) Workflow() *WorkflowRunner { return s.workflow }
+func (s *AgentTaskService) Workflow() *PipelineRunner { return s.workflow }
 
 // ProfilePolicy reports why the workspace's machine policy does not let the
 // profile's harness and model run now, or nil.

@@ -24,35 +24,19 @@ type pauseFixture struct {
 	ws      uuid.UUID
 	task    domain.AgentTask
 	claimed *domain.AgentTask
-	graph   domain.WorkflowGraph
 }
 
 func newPauseFixture(t *testing.T) *pauseFixture {
 	t.Helper()
 	db, repo, ctx, legacy, fixture := taskRecoveryFixture(t)
-	_, err := db.Exec(`UPDATE agent_tasks SET state='completed' WHERE id=$1`, legacy.ID)
-	require.NoError(t, err)
-	ws := legacy.WorkspaceID
-	workflows := NewWorkflowRepository(db)
-	implementer, reviewer := builtinIDs(t, workflows, ws)
-	graph := domain.ReviewLoopWorkflowGraph(implementer, reviewer)
-	graph.Budget = domain.WorkflowBudget{MaxMinutes: 60}
-	raw, err := json.Marshal(graph)
-	require.NoError(t, err)
-	created, err := workflows.CreateWorkflow(ctx, ws, fixture.userID, "Review loop", "", raw, "created")
-	require.NoError(t, err)
-	chosen := created.ID.String()
-	version, err := workflows.ResolveWorkflow(ctx, ws, legacy.IssueID, &chosen)
-	require.NoError(t, err)
-	task, err := repo.Create(ctx, ws, *legacy.ConversationID, domain.AgentTaskRequest{RequestID: uuid.New(), Prompt: "Add dark mode", Provider: "claude-code", Workflow: version})
-	require.NoError(t, err)
-	claimed := prepareTaskStart(t, db, repo, ctx, *task, fixture)
-	_, err = repo.Start(ctx, *claimed)
+	task := workflowTaskForClockTest(t, db, repo, ctx, legacy, fixture, 60)
+	claimed := prepareTaskStart(t, db, repo, ctx, task, fixture)
+	_, err := repo.Start(ctx, *claimed)
 	require.NoError(t, err)
 	// The worker's lease outlives a slow test machine.
 	_, err = db.Exec(`UPDATE agent_tasks SET lease_expires_at=now()+interval '10 minutes' WHERE id=$1`, task.ID)
 	require.NoError(t, err)
-	return &pauseFixture{t: t, db: db, repo: repo, ctx: ctx, ws: ws, task: *task, claimed: claimed, graph: graph}
+	return &pauseFixture{t: t, db: db, repo: repo, ctx: ctx, ws: task.WorkspaceID, task: task, claimed: claimed}
 }
 
 func (f *pauseFixture) current() domain.AgentTask {
@@ -81,9 +65,8 @@ func (f *pauseFixture) claim() *domain.AgentTask {
 }
 
 // toPublish is the move the worker applies when the agent finished.
-func (f *pauseFixture) toPublish(task domain.AgentTask) WorkflowApply {
-	decision := f.graph.Decide(task.Cursor(), domain.WorkflowAgentFinished, time.Now(), nil)
-	return WorkflowApply{Sequence: task.WorkflowSequence, Outcome: domain.WorkflowAgentFinished, Moves: []WorkflowMove{{Decision: decision}}, Entry: WorkflowEntry{Kind: WorkflowEnterPublish, Reason: "Workflow · " + decision.Reason}}
+func (f *pauseFixture) toPublish(task domain.AgentTask) PipelineApply {
+	return PipelineApply{Sequence: task.WorkflowSequence, Phase: "publish", State: task.PipelineState, Entry: WorkflowEntry{Kind: WorkflowEnterPublish, Reason: "Publishing the writer’s turn"}}
 }
 
 // cleanup is the worker cleaning up an attempt the task no longer runs.
@@ -95,13 +78,6 @@ func (f *pauseFixture) cleanup() {
 	require.NoError(f.t, f.repo.CancelAttempt(f.ctx, *claimed))
 	f.exec(`UPDATE dev_machine_operations SET status='completed' WHERE agent_run_id=$1 AND action='cancel_agent'`, claimed.RunID)
 	require.NoError(f.t, f.repo.FinishCancellation(f.ctx, *claimed, "Runtime cancellation confirmed"))
-}
-
-func (f *pauseFixture) step(sequence int) domain.WorkflowStep {
-	f.t.Helper()
-	var step domain.WorkflowStep
-	require.NoError(f.t, f.db.Get(&step, `SELECT * FROM agent_task_workflow_steps WHERE task_id=$1 AND sequence=$2`, f.task.ID, sequence))
-	return step
 }
 
 // "Pause now" while the agent works stops the attempt, keeps the task's
@@ -124,7 +100,7 @@ func TestWorkflowPauseNowStopsTheAgentAndResumeContinuesTheStep(t *testing.T) {
 	require.Nil(t, paused.LeaseToken)
 
 	// The step the worker was finishing when the pause arrived is refused.
-	_, err = f.repo.ApplyWorkflow(f.ctx, *f.claimed, f.toPublish(before))
+	_, err = f.repo.ApplyPipeline(f.ctx, *f.claimed, f.toPublish(before))
 	require.ErrorIs(t, err, ErrAgentTaskConflict)
 	_, err = f.repo.PauseWorkflow(f.ctx, f.ws, f.task.ID, domain.WorkflowPauseNow)
 	require.ErrorIs(t, err, ErrAgentTaskConflict, "a paused workflow is not paused again")
@@ -181,13 +157,6 @@ func TestWorkflowPauseNowStopsTheAgentAndResumeContinuesTheStep(t *testing.T) {
 	require.NotNil(t, resumed.WorkflowBudgetFrom)
 	require.WithinDuration(t, before.WorkflowStartedAt.Add(2*time.Hour), *resumed.WorkflowBudgetFrom, 5*time.Second, "the time budget starts two hours later")
 	require.WithinDuration(t, *before.WorkflowStartedAt, *resumed.WorkflowStartedAt, time.Millisecond)
-	step := f.step(resumed.WorkflowSequence)
-	require.EqualValues(t, resumed.Generation, *step.Generation)
-	require.Nil(t, step.FinishedAt)
-	require.InDelta(t, 7200, step.PausedSeconds, 5)
-	var steps int
-	require.NoError(t, f.db.Get(&steps, `SELECT count(*) FROM agent_task_workflow_steps WHERE task_id=$1`, f.task.ID))
-	require.Equal(t, 2, steps, "resuming enters no step")
 	handoff, err := f.repo.PreviousAttempt(f.ctx, *resumed)
 	require.NoError(t, err)
 	require.Equal(t, before.RunID, handoff.AttemptID)
@@ -219,15 +188,10 @@ func TestWorkflowPauseNowStopsTheAgentAndResumeContinuesTheStep(t *testing.T) {
 // and after a resume it is evaluated at once.
 func TestWorkflowPauseHoldsAWaitingStep(t *testing.T) {
 	f := newPauseFixture(t)
-	moved, err := f.repo.ApplyWorkflow(f.ctx, *f.claimed, f.toPublish(f.current()))
+	moved, err := f.repo.ApplyPipeline(f.ctx, *f.claimed, f.toPublish(f.current()))
 	require.NoError(t, err)
-	publish, _ := f.graph.Node("publish")
-	ci, _ := f.graph.Node("ci")
 	wake := time.Now().Add(time.Hour)
-	f.claimed.WorkflowSequence = moved.WorkflowSequence
-	waiting, err := f.repo.ApplyWorkflow(f.ctx, *f.claimed, WorkflowApply{Sequence: moved.WorkflowSequence, Outcome: domain.WorkflowPublished,
-		Moves: []WorkflowMove{{Decision: domain.WorkflowDecision{From: publish, To: ci, Reason: "Open pull request → CI"}}},
-		Entry: WorkflowEntry{Kind: WorkflowEnterWait, Reason: "Workflow · waiting for CI on the pull request", WakeAt: &wake}})
+	waiting, err := f.repo.ApplyPipeline(f.ctx, *moved, PipelineApply{Sequence: moved.WorkflowSequence, Phase: "ci", Entry: WorkflowEntry{Kind: WorkflowEnterWait, Reason: "Waiting for CI", WakeAt: &wake}})
 	require.NoError(t, err)
 	require.Equal(t, "awaiting_review", waiting.State)
 	require.NoError(t, f.repo.Release(f.ctx, *f.claimed))
@@ -244,12 +208,10 @@ func TestWorkflowPauseHoldsAWaitingStep(t *testing.T) {
 	f.exec(`UPDATE agent_tasks SET workflow_wake_at=now()-interval '1 second' WHERE id=$1`, f.task.ID)
 	require.Nil(t, f.claim())
 	// A person's decision is refused too.
-	failed, _ := f.graph.Node("failed")
-	stop := WorkflowApply{Sequence: waiting.WorkflowSequence, Outcome: domain.WorkflowChecksPassed, Moves: []WorkflowMove{{Decision: domain.WorkflowDecision{From: ci, To: failed, Reason: "CI → Failed"}}},
-		Entry: WorkflowEntry{Kind: WorkflowEnterFail, Reason: "Workflow · stopped"}}
-	_, err = f.repo.DecideWorkflow(f.ctx, f.ws, f.task.ID, stop)
+	_, err = f.repo.DecidePipeline(f.ctx, f.ws, f.task.ID, func(task domain.AgentTask) (*PipelineApply, error) {
+		return &PipelineApply{Sequence: task.WorkflowSequence, Phase: "ci", Entry: WorkflowEntry{Kind: WorkflowEnterFail, Reason: "Stopped"}}, nil
+	})
 	require.ErrorIs(t, err, ErrAgentTaskConflict)
-	require.Nil(t, f.step(waiting.WorkflowSequence).FinishedAt)
 
 	f.exec(`UPDATE agent_tasks SET workflow_paused_at=now()-interval '90 minutes',workflow_wake_at=now()+interval '1 hour' WHERE id=$1`, f.task.ID)
 	resumed, err := f.repo.ResumeWorkflow(f.ctx, f.ws, f.task.ID)
@@ -257,7 +219,6 @@ func TestWorkflowPauseHoldsAWaitingStep(t *testing.T) {
 	require.Equal(t, "awaiting_review", resumed.State)
 	require.Equal(t, waiting.Generation, resumed.Generation, "no attempt is started")
 	require.Equal(t, waiting.WorkflowSequence, resumed.WorkflowSequence)
-	require.InDelta(t, 5400, f.step(waiting.WorkflowSequence).PausedSeconds, 5)
 	require.WithinDuration(t, waiting.WorkflowStartedAt.Add(90*time.Minute), *resumed.WorkflowBudgetFrom, 5*time.Second)
 	claimed := f.claim()
 	require.NotNil(t, claimed, "the step is evaluated as soon as the workflow resumes")
@@ -302,7 +263,7 @@ func TestWorkflowPauseAfterThisStepParksBeforeTheNextStep(t *testing.T) {
 	// The agent finishes. The worker that claimed the task before the request
 	// cannot move it any more; it claims again and sees the request.
 	f.exec(`UPDATE dev_machine_agent_runs SET status='succeeded',completed_at=now(),exit_code=0 WHERE id=$1`, before.RunID)
-	_, err = f.repo.ApplyWorkflow(f.ctx, *f.claimed, f.toPublish(before))
+	_, err = f.repo.ApplyPipeline(f.ctx, *f.claimed, f.toPublish(before))
 	require.ErrorIs(t, err, ErrAgentTaskConflict)
 	claimed := f.claim()
 	require.NotNil(t, claimed)
@@ -314,8 +275,7 @@ func TestWorkflowPauseAfterThisStepParksBeforeTheNextStep(t *testing.T) {
 	require.NotNil(t, parked.WorkflowPausedAt)
 	require.Nil(t, parked.WorkflowPauseRequest)
 	require.Equal(t, before.WorkflowSequence, parked.WorkflowSequence)
-	require.Nil(t, f.step(before.WorkflowSequence).FinishedAt)
-	_, err = f.repo.ApplyWorkflow(f.ctx, *claimed, f.toPublish(parked))
+	_, err = f.repo.ApplyPipeline(f.ctx, *claimed, f.toPublish(parked))
 	require.ErrorIs(t, err, ErrAgentTaskConflict, "no step starts while paused")
 	require.Nil(t, f.claim())
 
@@ -326,7 +286,7 @@ func TestWorkflowPauseAfterThisStepParksBeforeTheNextStep(t *testing.T) {
 	require.Equal(t, before.RunID, resumed.RunID)
 	claimed = f.claim()
 	require.NotNil(t, claimed)
-	moved, err := f.repo.ApplyWorkflow(f.ctx, *claimed, f.toPublish(*claimed))
+	moved, err := f.repo.ApplyPipeline(f.ctx, *claimed, f.toPublish(*claimed))
 	require.NoError(t, err)
 	require.Equal(t, "publishing", moved.State)
 	require.Equal(t, before.WorkflowIterations, moved.WorkflowIterations)
@@ -365,7 +325,7 @@ func TestABlockedPublicationDropsAPendingPause(t *testing.T) {
 	f.exec(`UPDATE dev_machine_agent_runs SET status='succeeded',completed_at=now(),exit_code=0 WHERE id=$1`, before.RunID)
 	claimed := f.claim()
 	require.NotNil(t, claimed)
-	_, err := f.repo.ApplyWorkflow(f.ctx, *claimed, f.toPublish(*claimed))
+	_, err := f.repo.ApplyPipeline(f.ctx, *claimed, f.toPublish(*claimed))
 	require.NoError(t, err)
 	require.Equal(t, "publishing", f.current().State)
 
@@ -391,7 +351,7 @@ func TestWorkflowPauseRacesAFinishingStep(t *testing.T) {
 	before := f.current()
 	var wg sync.WaitGroup
 	var applyErr, pauseErr error
-	wg.Go(func() { _, applyErr = f.repo.ApplyWorkflow(f.ctx, *f.claimed, f.toPublish(before)) })
+	wg.Go(func() { _, applyErr = f.repo.ApplyPipeline(f.ctx, *f.claimed, f.toPublish(before)) })
 	wg.Go(func() { _, pauseErr = f.repo.PauseWorkflow(f.ctx, f.ws, f.task.ID, domain.WorkflowPauseNow) })
 	wg.Wait()
 	require.NoError(t, pauseErr)
@@ -407,7 +367,6 @@ func TestWorkflowPauseRacesAFinishingStep(t *testing.T) {
 	require.Equal(t, "cancelling", after.State)
 	require.Equal(t, before.WorkflowSequence, after.WorkflowSequence)
 	require.NotNil(t, after.WorkflowPausedAt)
-	require.Nil(t, f.step(before.WorkflowSequence).FinishedAt)
 
 	// Cancelling while the pause is still stopping the attempt cancels.
 	require.NoError(t, f.repo.RequestCancel(f.ctx, f.ws, f.task.ID))
@@ -474,7 +433,7 @@ func TestWorkflowPauseKeepsPrivateTeamsPrivate(t *testing.T) {
 	repo := NewAgentTaskRepository(db)
 	workflows := NewWorkflowRepository(db)
 	implementer, reviewer := builtinIDs(t, workflows, ws)
-	raw, err := json.Marshal(domain.ReviewLoopWorkflowGraph(implementer, reviewer))
+	raw, err := json.Marshal(domain.TeamPipeline(implementer, reviewer))
 	require.NoError(t, err)
 	created, err := workflows.CreateWorkflow(as(owner), ws, owner, "Review loop", "", raw, "created")
 	require.NoError(t, err)
@@ -711,7 +670,7 @@ func TestWorkflowResumeDoesNotDoubleCountAPauseInsideAHold(t *testing.T) {
 	resume, err := ComputeWorkflowResume(task, paused.Add(3*time.Hour))
 	require.NoError(t, err)
 	require.Nil(t, resume.BudgetFrom, "the hold still owns the budget start")
-	require.Equal(t, 3*time.Hour, resume.Paused, "the step's timeout still excludes the pause")
+	require.Equal(t, 3*time.Hour, resume.Paused, "the pause duration is retained while the budget is held")
 
 	// Without a hold the same pause moves the budget start.
 	task.WorkflowHeldSince = nil

@@ -541,19 +541,6 @@ func TestTaskQueuesARepairWithTheCheckoutConflictForTheUser(t *testing.T) {
 	require.Equal(t, []string{"Merge conflicts in notes.md"}, store.reasons)
 }
 
-func TestWorkflowSendsPublishConflictsToTheImplementer(t *testing.T) {
-	h := newWorkflowHarness(t, domain.WorkflowBudget{MaxIterations: 16, OnExhausted: domain.WorkflowOnLimitFail})
-	h.agentFinishes("Implemented the change")
-	store := &taskStoreFake{task: h.w.task}
-	summary := "checkout_sync_blocked: Merge conflicts in notes.md"
-	runtime := &taskRuntimeFake{publication: &domain.DevMachineAgentRunStep{Status: "failed", Summary: &summary}}
-	service := &AgentTaskService{store: store, runtime: runtime, workflow: h.runner}
-	require.NoError(t, service.step(context.Background(), h.w.task))
-	require.Equal(t, []string{"start", "implement", "publish", "implement"}, h.path())
-	require.Contains(t, h.w.steps[h.w.task.WorkflowSequence-1].Detail, "notes.md")
-	require.Contains(t, h.w.entries[len(h.w.entries)-1].Reason, "notes.md")
-}
-
 func TestHandoffTellsTheRetryingAgentHowToResolveTheCheckoutBlock(t *testing.T) {
 	handoff := &domain.AgentHandoff{PublicationBlock: "Merge conflicts in notes.md"}
 	for _, resumed := range []bool{false, true} {
@@ -605,24 +592,6 @@ func TestStandardPublicationWithRemovedWorkStillPublishedBlocks(t *testing.T) {
 	require.NoError(t, service.step(context.Background(), task))
 	require.Equal(t, "blocked", store.task.State)
 	require.Equal(t, []string{reason}, store.reasons)
-}
-
-// KUA-176: a workflow leaves its publish step open instead of finishing: the
-// earlier work is still published, so the task cannot look done.
-func TestWorkflowPublicationWithRemovedWorkStillPublishedBlocks(t *testing.T) {
-	h := newWorkflowHarness(t, domain.WorkflowBudget{MaxIterations: 16, OnExhausted: domain.WorkflowOnLimitFail})
-	h.agentFinishes("Reverted everything")
-	require.Equal(t, "publishing", h.w.task.State)
-	reason := domain.PublishedWorkRemainsReason("https://github.com/acme/app/pull/12")
-	store := &taskStoreFake{task: h.w.task}
-	service := &AgentTaskService{workflow: h.runner, store: store}
-	require.NoError(t, service.workflowPublished(context.Background(), h.w.task, &domain.DevMachineAgentRunStep{Status: domain.DevMachineAgentRunStepStatusSkipped, Summary: &reason}))
-	require.Equal(t, "blocked", store.task.State)
-	require.Equal(t, []string{reason}, store.reasons)
-	require.Equal(t, "publish", h.current().NodeID, "the publish step stays open")
-	require.Nil(t, h.current().Outcome)
-	require.Equal(t, domain.WorkflowStatusRunning, *h.w.task.WorkflowStatus)
-	require.Equal(t, "publishing", h.w.task.State, "the workflow's own store is untouched")
 }
 
 func TestPublishedWorkRemainsReasonIsRecognisedAndBounded(t *testing.T) {
@@ -851,17 +820,16 @@ func TestTaskMachinesUseTheWorkspaceTaskMachineResources(t *testing.T) {
 // KUA-210: the agent writes the pull request's description and screenshots;
 // a planning step changes nothing, so it is not asked to.
 func TestImplementPromptAsksForAPullRequestFile(t *testing.T) {
-	prompt := withContract("Implement dark mode", domain.AgentTask{}, nil, false)
+	prompt := withContract("Implement dark mode", domain.AgentTask{}, nil)
 	for _, part := range []string{domain.AgentPullRequestFile, `"description"`, `"changes"`, `"verification"`, `"notes"`, `"screenshots"`, domain.AgentScreenshotsDir + "/", "PNG, JPEG or WebP", "never commits it", "kuayle-agents"} {
 		require.Contains(t, prompt, part)
 	}
 	require.Equal(t, prompt, withPullRequestFile(prompt), "added once")
-	require.NotContains(t, withContract("Plan dark mode", domain.AgentTask{}, nil, true), pullRequestFileLine)
 }
 
 func TestImplementPromptAsksAgentToRunAndReportTests(t *testing.T) {
 	for _, request := range []string{"Implement dark mode", strings.Repeat("x", 32000)} {
-		prompt := withContract(request, domain.AgentTask{}, nil, false)
+		prompt := withContract(request, domain.AgentTask{}, nil)
 		require.NotContains(t, prompt, ".kuayle/validation.json")
 		require.Contains(t, prompt, "run the tests relevant to your change")
 		require.Contains(t, prompt, "what you ran and what you skipped")
@@ -1030,9 +998,4 @@ func TestPublicationPermissionFailureShowsItsReason(t *testing.T) {
 	require.NoError(t, svc.step(context.Background(), task))
 	require.Equal(t, []string{reason}, store.reasons)
 
-	h := newWorkflowHarness(t, domain.WorkflowBudget{MaxIterations: 16})
-	h.agentFinishes("Updated CI")
-	svc.workflow = h.runner
-	require.NoError(t, svc.workflowPublished(context.Background(), h.w.task, runtime.publication))
-	require.Contains(t, h.w.task.Reason, reason)
 }
