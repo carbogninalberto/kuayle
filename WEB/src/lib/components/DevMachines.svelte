@@ -2,24 +2,24 @@
 	import { reveal } from '$lib/actions/reveal';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Check from '@lucide/svelte/icons/check';
-	import Globe from '@lucide/svelte/icons/globe';
-	import CodeXml from '@lucide/svelte/icons/code-xml';
+	import Camera from '@lucide/svelte/icons/camera';
+	import Shield from '@lucide/svelte/icons/shield';
 	import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 	import Bot from '@lucide/svelte/icons/bot';
 	import { DEV_MACHINES_RELEASE_STATUS } from '$lib/config/releases';
 
 	const bullets = [
-		'code-server IDE and a native xterm terminal in your browser',
+		'One Ubuntu image with a native xterm terminal in your browser',
 		'Claude Code, Codex, OpenCode and four more agent CLIs, or your own, on issue worktrees',
 		'Authenticated gateway routing — no public ports, one-time launch tickets',
 		'Workspace policies for concurrency, providers, repositories and machine sizes'
 	];
 
 	const services = [
-		{ icon: CodeXml, name: 'IDE', detail: 'code-server :8080' },
 		{ icon: SquareTerminal, name: 'Terminal', detail: 'ttyd · tmux' },
-		{ icon: Globe, name: 'Browser', detail: 'Chrome · KasmVNC' },
-		{ icon: Bot, name: 'Agent', detail: 'opencode · autonomous' }
+		{ icon: Camera, name: 'Browser QA', detail: 'Playwright · Chromium' },
+		{ icon: Bot, name: 'Agent', detail: 'opencode · autonomous' },
+		{ icon: Shield, name: 'Egress', detail: 'proxy · allow/deny lists' }
 	];
 
 	const logLines = [
@@ -41,9 +41,9 @@
 				</p>
 				<h2 class="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">Agentic coding, on your own metal</h2>
 				<p class="mt-5 text-lg leading-relaxed text-muted-foreground">
-					Create an isolated multi-container environment that can combine a developer workspace, browser and on-demand
+					Create an isolated machine: one full Ubuntu image with a terminal, Playwright for exact screenshots and on-demand
 					agents. Delegate an issue from its chat or the assistant: the agent works in its own worktree, Kuayle checks
-					the result and opens a pull request. Manual IDE and terminal commits are not automatically attached to issues.
+					the result and opens a pull request. Manual terminal commits are not automatically attached to issues.
 				</p>
 				<ul class="mt-7 space-y-3.5">
 					{#each bullets as bullet (bullet)}

@@ -296,7 +296,7 @@ if (savedViewsHtml) {
 const homepageHtml = routeHtml.get('/');
 if (homepageHtml) {
 	const text = homepageHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-	if (!/manual IDE and terminal commits are not automatically attached to issues/i.test(text)) {
+	if (!/manual terminal commits are not automatically attached to issues/i.test(text)) {
 		fail('/: manual commit tracking must not be presented as automatic issue activity');
 	}
 	if (!/0123456789abcdef0123\s*\.kuayle-machines\.example\.net/i.test(text)) {
