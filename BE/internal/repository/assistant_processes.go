@@ -178,8 +178,9 @@ func (r *DevMachineRepository) AssistantProcessesToCheck(ctx context.Context) ([
  FROM assistant_processes p
  LEFT JOIN dev_machine_operations o ON o.machine_id=p.machine_id AND o.idempotency_key='`+processOperationPrefix+`'||p.id
  WHERE `+processActive+`
+ AND (p.machine_id IS NULL OR EXISTS (SELECT 1 FROM dev_machines m WHERE m.id=p.machine_id AND m.execution_target_id=$1))
  AND (p.status<>'queued' OR NOT (`+processAllowed+`) OR o.status IS NULL OR o.status NOT IN ('pending','leased'))
- AND (o.status IS DISTINCT FROM 'leased' OR o.lease_expires_at<=now())`)
+ AND (o.status IS DISTINCT FROM 'leased' OR o.lease_expires_at<=now())`, r.managerTargetID)
 	return processes, err
 }
 

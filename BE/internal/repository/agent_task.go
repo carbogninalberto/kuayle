@@ -757,7 +757,7 @@ func machineSelectionSQL() string {
  CROSS JOIN LATERAL (SELECT load.tasks=0
   AND NOT EXISTS(SELECT 1 FROM dev_machine_agent_runs r WHERE r.machine_id=m.id AND r.status IN ('queued','starting','running','waiting_input'))
   AND NOT EXISTS(SELECT 1 FROM dev_machine_operations o WHERE o.machine_id=m.id AND o.status IN ('pending','leased') AND o.action IN ('validate_agent','publish_agent')) AS idle) state
- WHERE m.workspace_id=$1 AND m.created_by_user_id=$2
+ WHERE m.execution_target_id=$7 AND m.workspace_id=$1 AND m.created_by_user_id=$2
  AND m.status='running' AND m.desired_status='running'
  AND m.delete_requested_at IS NULL AND m.temporary_expires_at IS NULL
  AND (m.agent_terminal OR EXISTS(SELECT 1 FROM dev_machine_agent_providers cp WHERE cp.machine_id=m.id AND cp.provider_id=$4 AND cp.is_custom AND cp.enabled))
@@ -785,7 +785,7 @@ func reusableMachine(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, r
 	err := tx.GetContext(ctx, &machineID, `SELECT m.id `+machineSelectionSQL()+`
  AND load.tasks < `+taskSlotLimit+machineSelectionOrder+`
  FOR UPDATE OF m SKIP LOCKED LIMIT 1`,
-		task.WorkspaceID, task.CreatorID, repositoryID, task.Provider, task.ID, task.IssueID)
+		task.WorkspaceID, task.CreatorID, repositoryID, task.Provider, task.ID, task.IssueID, domain.LocalExecutionTargetID)
 	return machineID, err
 }
 
@@ -807,7 +807,7 @@ func fullMachine(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, repos
 	var load machineLoad
 	err := tx.QueryRowxContext(ctx, `SELECT m.name, load.tasks, `+taskSlotLimit+` `+machineSelectionSQL()+machineSelectionOrder+`
  LIMIT 1`,
-		task.WorkspaceID, task.CreatorID, repositoryID, task.Provider, task.ID, task.IssueID).Scan(&load.Name, &load.Tasks, &load.Limit)
+		task.WorkspaceID, task.CreatorID, repositoryID, task.Provider, task.ID, task.IssueID, domain.LocalExecutionTargetID).Scan(&load.Name, &load.Tasks, &load.Limit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -888,7 +888,7 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 		// CreateBundle pins a newly reserved machine when creation commits.
 		// An uncreated reservation may still be cancelled or refused quota.
 		var exists bool
-		if err := tx.GetContext(ctx, &exists, `SELECT EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND workspace_id=$2 AND created_by_user_id=$3)`, reservation.MachineID, task.WorkspaceID, task.CreatorID); err != nil {
+		if err := tx.GetContext(ctx, &exists, `SELECT EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND workspace_id=$2 AND created_by_user_id=$3 AND execution_target_id=$4)`, reservation.MachineID, task.WorkspaceID, task.CreatorID, domain.LocalExecutionTargetID); err != nil {
 			return MachineReservation{}, err
 		}
 		if exists {
@@ -917,24 +917,31 @@ func placeTaskMachine(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, 
 		// destroyed or deleting machine is kept only as history: the task gets
 		// a new reservation, since that machine ID cannot be reused. A machine
 		// created for this task that never started can make way for a slot.
-		var pending, unstarted bool
-		// This read is unlocked, so the manager may move the machine from
-		// queued to spawning before the delete below. That is safe:
-		// requestPermanentDelete locks the row and queues a teardown with a
-		// generation bump, and the task never ran on that machine.
-		if err = tx.QueryRowContext(ctx, `SELECT $1::uuid=$2::uuid AND NOT EXISTS(SELECT 1 FROM dev_machines WHERE id=$1),
- EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND (status='destroyed' OR delete_requested_at IS NOT NULL OR workspace_id<>$3 OR created_by_user_id IS DISTINCT FROM $4 OR (NOT agent_terminal AND NOT EXISTS(SELECT 1 FROM dev_machine_agent_providers p WHERE p.machine_id=$1 AND p.provider_id=$5 AND p.enabled AND p.is_custom)))),
- $1::uuid=$2::uuid AND EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND status='queued' AND started_at IS NULL AND delete_requested_at IS NULL)`,
-			*task.MachineID, task.ReservedMachineID, task.WorkspaceID, task.CreatorID, task.Provider).Scan(&pending, &gone, &unstarted); err != nil {
+		var unstarted, otherTarget bool
+		// The manager can start the reserved machine after this read.
+		// Permanent deletion rechecks it under the machine row lock.
+		err = tx.QueryRowContext(ctx, `SELECT status='destroyed' OR delete_requested_at IS NOT NULL
+            OR workspace_id<>$2 OR created_by_user_id IS DISTINCT FROM $3
+            OR (NOT agent_terminal AND NOT EXISTS (SELECT 1 FROM dev_machine_agent_providers p
+                WHERE p.machine_id=$1 AND p.provider_id=$4 AND p.enabled AND p.is_custom)),
+            status='queued' AND started_at IS NULL AND delete_requested_at IS NULL,
+            execution_target_id IS DISTINCT FROM $5::uuid
+            FROM dev_machines WHERE id=$1`, *task.MachineID, task.WorkspaceID, task.CreatorID, task.Provider, domain.LocalExecutionTargetID).Scan(&gone, &unstarted, &otherTarget)
+		missing := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !missing {
 			return MachineReservation{}, err
 		}
+		pending := missing && *task.MachineID == task.ReservedMachineID
 		switch {
 		case gone:
 			if err = tx.GetContext(ctx, task, `UPDATE agent_tasks SET machine_id=NULL,reserved_machine_id=gen_random_uuid(),checkout_id=gen_random_uuid(),updated_at=now() WHERE id=$1 RETURNING *`, task.ID); err != nil {
 				return MachineReservation{}, err
 			}
 			reservation = MachineReservation{ReservedID: task.ReservedMachineID, CheckoutID: task.CheckoutID}
-		case unstarted:
+		case otherTarget:
+			// Keep affinity until this machine can execute at its assigned target.
+			return MachineReservation{}, ErrAgentTaskConflict
+		case unstarted && *task.MachineID == task.ReservedMachineID:
 			own := *task.MachineID
 			abandoned = &own
 		case !pending:

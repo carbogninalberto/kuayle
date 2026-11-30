@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -25,16 +26,14 @@ func (m *Manager) resize(ctx context.Context, machine *domain.DevMachine) error 
 	target.CPUMillis, target.MemoryMB, target.DiskGB = *machine.PendingCPUMillis, *machine.PendingMemoryMB, *machine.PendingDiskGB
 	switch machine.Status {
 	case domain.DevMachineStatusRunning, domain.DevMachineStatusPaused:
-		release, err := m.admit(ctx, &target)
-		if err != nil {
-			var wait *capacityWaitError
+		if err := m.admit(ctx, &target); err != nil {
+			var wait *repository.CapacityWaitError
 			if errors.As(err, &wait) {
 				return &terminalOperationError{code: "host_capacity", message: "The host does not have room for the new size (" +
-					strings.TrimPrefix(wait.message, "waiting for ") + "); choose a smaller size or stop another machine"}
+					strings.TrimPrefix(wait.Message, "waiting for ") + "); choose a smaller size or stop another machine"}
 			}
 			return err
 		}
-		defer release()
 	case domain.DevMachineStatusStopped:
 	default:
 		return fmt.Errorf("machine_busy: the machine is %s; the resize is retried once it settles", machine.Status)
@@ -42,6 +41,10 @@ func (m *Manager) resize(ctx context.Context, machine *domain.DevMachine) error 
 	if err := m.runtime.UpdateResources(ctx, &target); err != nil {
 		if restoreErr := m.runtime.UpdateResources(ctx, machine); restoreErr != nil {
 			log.WithField("machine_id", machine.ID).WithError(restoreErr).Warn("restoring container limits after a failed resize failed")
+		} else if machine.Status != domain.DevMachineStatusStopped {
+			if err := m.store.RestoreResizeCapacity(ctx, machine); err != nil {
+				return fmt.Errorf("record restored resize limits: %w", err)
+			}
 		}
 		return fmt.Errorf("resize_failed: %w", err)
 	}

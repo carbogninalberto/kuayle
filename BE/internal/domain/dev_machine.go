@@ -116,9 +116,12 @@ const (
 	DevMachineAccessTicketStatusRevoked DevMachineAccessTicketStatus = "revoked"
 )
 
+const LocalExecutionTargetID = "00000000-0000-4000-8000-000000000001"
+
 type DevMachine struct {
 	ID                   uuid.UUID        `json:"id" db:"id"`
 	WorkspaceID          uuid.UUID        `json:"workspace_id" db:"workspace_id"`
+	ExecutionTargetID    *uuid.UUID       `json:"execution_target_id" db:"execution_target_id"`
 	ProjectID            *uuid.UUID       `json:"project_id,omitempty" db:"project_id"`
 	IssueID              *uuid.UUID       `json:"issue_id,omitempty" db:"issue_id"`
 	CreatedByUserID      *uuid.UUID       `json:"created_by_user_id,omitempty" db:"created_by_user_id"`
@@ -137,6 +140,8 @@ type DevMachine struct {
 	Profile              string           `json:"profile" db:"profile"`
 	CPUMillis            int              `json:"cpu_millis" db:"cpu_millis"`
 	MemoryMB             int              `json:"memory_mb" db:"memory_mb"`
+	ReservedCPUMillis    int              `json:"-" db:"reserved_cpu_millis"`
+	ReservedMemoryMB     int              `json:"-" db:"reserved_memory_mb"`
 	DiskGB               int              `json:"disk_gb" db:"disk_gb"`
 	PidsLimit            int              `json:"pids_limit" db:"pids_limit"`
 	MaxTasks             *int             `json:"max_tasks" db:"max_tasks"` // own agent task limit; nil follows the policy's task_machine_max_tasks
@@ -902,6 +907,12 @@ type DevMachinePurgeResult struct {
 	SkippedRecent int
 }
 
+// HasCapacityReservation includes starts that may have reached Docker before
+// the manager could record the running state.
+func (m *DevMachine) HasCapacityReservation() bool {
+	return m.ReservedCPUMillis > 0 || m.ReservedMemoryMB > 0
+}
+
 func DevMachineSafelyPurgeable(machine *DevMachine) bool {
 	if machine == nil {
 		return false
@@ -910,7 +921,7 @@ func DevMachineSafelyPurgeable(machine *DevMachine) bool {
 		return true
 	}
 	if machine.Status == DevMachineStatusFailed || machine.Status == DevMachineStatusExpired {
-		return machine.DockerNetworkName == nil && machine.WorkspaceVolumeName == nil
+		return machine.DockerNetworkName == nil && machine.WorkspaceVolumeName == nil && !machine.HasCapacityReservation()
 	}
 	return false
 }
@@ -967,14 +978,6 @@ func containsDevMachineOption(options []int, value int) bool {
 		}
 	}
 	return false
-}
-
-// DevMachineResourceAllocation is the CPU and memory a live machine holds on
-// the host. Paused machines keep their memory allocated.
-type DevMachineResourceAllocation struct {
-	MachineID uuid.UUID `db:"machine_id"`
-	CPUMillis int       `db:"cpu_millis"`
-	MemoryMB  int       `db:"memory_mb"`
 }
 
 // App port sources: exposed by the machine owner, by an agent inside the

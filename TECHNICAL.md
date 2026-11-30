@@ -91,6 +91,19 @@ The terminal and built-in workloads use the machine image, `DEV_MACHINE_HEADLESS
 
 Migration 217 records the execution backend at dispatch. Autonomous built-in attempts and their closing continuations execute in an agent terminal provisioned with sudo while the workspace allows sudo. Interactive attempts, custom providers, machines without an eligible terminal and attempts created before the migration use per-run containers (`kuayle-<routing key>-agent-<run>`). Tasks can share a machine up to its [task limit](#task-machine-reuse), each in its own worktree. A user's own (non-task) agent run keeps the machine to itself (partial unique index `idx_dev_machine_agent_runs_one_active_manual`).
 
+## Execution targets
+
+One execution target identifies one Docker daemon. Migration 218 seeds the permanent
+`local` target and assigns it to every existing machine. New manual, assistant and
+task machines acquire this target in the transaction that creates them. The machine
+API returns its read-only `execution_target_id`. PostgreSQL permits a queued machine
+to acquire its first target once. Operations inherit the assignment from their machine.
+
+The manager filters by its target before leasing operations or selecting machines
+for recovery, deletion, port scans, resource sampling and disk-floor enforcement.
+Task reuse and pipeline placement still require the same creator and workspace.
+Remote workers are planned for a later release. See the [upgrade procedure](docs/dev-machines.md#execution-targets).
+
 ## Network Isolation
 
 The manager creates `kuayle-machine-{routing-key}` with Docker's `Internal` option. Only that machine's services and the trusted Machine Gateway join it.
@@ -846,11 +859,15 @@ A machine that does not fit stays queued: its operation is deferred for 30
 seconds with a visible `host_capacity_wait` reason and without consuming a
 retry, and agent tasks keep waiting rather than failing, with a reason naming
 the wait; cancelling such a task withdraws its machine's start (see
-[cancellation](BE/docs/agent-tasks.md#failure-cancellation-and-explicit-retries)). Admission is serialized
-within one manager process, which also counts machines admitted but not yet
-running; multiple manager replicas on one host are not coordinated. An unknown
-host size never blocks. No machine is stopped to make room; the workspace/user
-machine quotas below still apply.
+[cancellation](BE/docs/agent-tasks.md#failure-cancellation-and-explicit-retries)).
+PostgreSQL serializes admissions on the execution target row. Each machine stores
+its reserved CPU and memory before Docker work begins. Admission counts the greater
+of its live and reserved size for each resource, including during a live resize.
+An interrupted start or resize keeps its claim through manager handover. A confirmed
+stop or teardown releases it. A queued capacity wait holds no new resources.
+The local target inherits the existing host reserves by default. A target ceiling
+caps the allocatable amount after reserves and CPU overcommit. The manager preserves
+the existing admission behavior when Docker reports an unknown host size.
 
 **Host disk floor.** In monitored mode the manager stops running machines when
 free space drops below either configured floor, in GB or percent, and defers

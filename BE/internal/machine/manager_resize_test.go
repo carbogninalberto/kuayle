@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,8 +62,8 @@ func pendingResizeMachine(status domain.DevMachineStatus, cpu, memory, disk int)
 	}
 }
 
-func newResizeManager(machine *domain.DevMachine, host HostResources, allocations ...domain.DevMachineResourceAllocation) (*Manager, *resizeStoreFake, *resizeRuntimeFake) {
-	store := &resizeStoreFake{capacityStoreFake: &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}, allocations: allocations}}
+func newResizeManager(machine *domain.DevMachine, host HostResources) (*Manager, *resizeStoreFake, *resizeRuntimeFake) {
+	store := &resizeStoreFake{capacityStoreFake: &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}}
 	runtime := &resizeRuntimeFake{runtimeFake: &runtimeFake{host: host}}
 	manager := &Manager{store: store, runtime: runtime, operationSlots: make(chan struct{}, 1)}
 	manager.SetCapacity(CapacityConfig{ReservedMemoryMB: 2048, CPUOvercommit: 1})
@@ -104,9 +105,10 @@ func TestResizeOfStoppedMachineUpdatesContainersWithoutAdmission(t *testing.T) {
 
 func TestResizeBeyondHostCapacityIsRejectedWithReason(t *testing.T) {
 	machine := pendingResizeMachine(domain.DevMachineStatusRunning, 4000, 16384, 20)
-	other := domain.DevMachineResourceAllocation{MachineID: uuid.New(), CPUMillis: 2000, MemoryMB: 8192}
+
 	// 20480 MB host - 2048 reserved = 18432 for machines; 8192 is held by another.
-	manager, store, runtime := newResizeManager(machine, HostResources{CPUMillis: 16000, MemoryMB: 20480}, other)
+	manager, store, runtime := newResizeManager(machine, HostResources{CPUMillis: 16000, MemoryMB: 20480})
+	store.usage = repository.CapacityUsage{OtherCPU: 2000, OtherMemory: 8192}
 	processResize(manager, machine, 4)
 	require.Empty(t, runtime.updates, "containers keep their limits")
 	require.Equal(t, []bool{false}, store.finished)

@@ -87,6 +87,8 @@ func (r *DevMachineRepository) FinishResize(ctx context.Context, machineID uuid.
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE dev_machines
 		SET cpu_millis=pending_cpu_millis, memory_mb=pending_memory_mb, disk_gb=pending_disk_gb,
+			reserved_cpu_millis=CASE WHEN status IN ('running','paused') THEN pending_cpu_millis ELSE reserved_cpu_millis END,
+			reserved_memory_mb=CASE WHEN status IN ('running','paused') THEN pending_memory_mb ELSE reserved_memory_mb END,
 			machine_size='custom', pending_cpu_millis=NULL, pending_memory_mb=NULL, pending_disk_gb=NULL,
 			resize_error=NULL, resource_limit_kind=NULL, resource_limit_message=NULL, resource_limit_at=NULL
 		WHERE id=$1 AND pending_cpu_millis IS NOT NULL`, machineID)

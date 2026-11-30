@@ -31,6 +31,22 @@ The implementation:
 | **Agent-only**    | A user starts a bounded run      | Agent works autonomously, records a normalized result, and optionally pushes a branch or opens a pull request with a repository-scoped GitHub App token |
 | **Human + Agent** | Developer opens an issue workspace | Uses the persistent terminal while launching and monitoring bounded agent runs from Kuayle, and opens the app through app ports or task previews |
 
+## Execution targets
+
+Every Dev Machine belongs to the Docker host that holds its workspace volume.
+For this release the host is the built-in `local` execution target. Manual spawns,
+temporary assistant machines and task machines use it automatically. Their assignment
+persists across stops and manager restarts. Existing host CPU, memory and disk settings
+still apply. Remote workers will be available in a later release.
+
+**Upgrade.** Stop the old machine manager, API and gateway, apply migration 218,
+then start the matching binaries. Older binaries read the previous machine schema.
+The migration assigns every machine to `local`, including queued machines and
+deleted machines retained for task history. It preserves volumes, routes and queued
+operations. Before rolling back, drain operations and stop the upgraded binaries.
+The down migration removes target configuration and reservations and requires every
+machine to be assigned to `local`.
+
 ## Configuration
 
 Machines are created without requiring a repository, branch, issue, project, or manual TTL. Friendly random names are case-insensitively unique per creator within a workspace and have an availability API. Opening an issue resolves its repository using issue, project, team, then workspace defaults and creates an isolated Git worktree. Workspace policies control concurrency, per-machine disk size, providers, repositories, and custom CLI access. Machines have no lifetime: a booted machine stays up until its user pauses, stops, tears down or deletes it, and agent tasks reuse their creator's running idle machines before creating new ones.

@@ -28,7 +28,8 @@ type ManagerStore interface {
 	StartManualCheck(context.Context, domain.DevMachineOperation, string) error
 	CompleteManualCheck(context.Context, domain.DevMachineOperation, int) error
 	CreateManualCheckOutput(context.Context, domain.DevMachineOperation, *domain.DevMachineLogChunk) error
-	ListResourceAllocations(context.Context) ([]domain.DevMachineResourceAllocation, error)
+	ReserveMachineCapacity(context.Context, *domain.DevMachine, repository.HostCapacity) error
+	RestoreResizeCapacity(context.Context, *domain.DevMachine) error
 	RecordNativeSession(context.Context, uuid.UUID, string) error
 	SaveValidationArtifacts(context.Context, domain.DevMachineOperation, []domain.ValidationArtifact) error
 	FailManualCheck(context.Context, domain.DevMachineOperation, string) error
@@ -215,9 +216,7 @@ type Manager struct {
 	// attachmentFiles reads task images from storage; nil copies none.
 	attachmentFiles attachmentReader
 
-	capacity    *CapacityConfig
-	admissionMu sync.Mutex
-	admitted    map[uuid.UUID]HostResources
+	capacity *CapacityConfig
 
 	operationsCompleted atomic.Uint64
 	operationsFailed    atomic.Uint64
@@ -566,9 +565,9 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 		}
 		return
 	}
-	var waitErr *capacityWaitError
+	var waitErr *repository.CapacityWaitError
 	if errors.As(err, &waitErr) {
-		if deferErr := m.store.DeferOperation(finalCtx, operation.ID, m.owner, "host_capacity_wait", waitErr.message, capacityRetryDelay); deferErr != nil {
+		if deferErr := m.store.DeferOperation(finalCtx, operation.ID, m.owner, "host_capacity_wait", waitErr.Message, capacityRetryDelay); deferErr != nil {
 			log.WithFields(fields).WithError(deferErr).Error("failed to defer operation for host capacity")
 		} else {
 			log.WithFields(fields).Info("operation waiting for host capacity")
@@ -734,15 +733,6 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 			}
 		}
 	}
-	if operation.Action == domain.DevMachineOpSpawn || (operation.Action == domain.DevMachineOpStart && machine.Status != domain.DevMachineStatusRunning) {
-		// A machine waiting for host capacity waits: running machines are
-		// never stopped to make room.
-		release, err := m.admit(ctx, machine)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
 	services, err := m.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
 	if err != nil {
 		return err
@@ -766,57 +756,8 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 		}
 	}
 	switch operation.Action {
-	case domain.DevMachineOpSpawn:
-		return m.spawn(ctx, machine, services, operation)
-	case domain.DevMachineOpStart:
-		if machine.Status == domain.DevMachineStatusFailed || machine.Status == domain.DevMachineStatusSpawning || machine.Status == domain.DevMachineStatusQueued {
-			return m.spawn(ctx, machine, services, operation)
-		}
-		if machine.Status == domain.DevMachineStatusStopped {
-			// A stopped machine runs no processes: it starts on the
-			// installed release's images.
-			changes, err := m.replaceOutdatedServices(ctx, machine, services)
-			if err != nil {
-				return err
-			}
-			if len(changes) > 0 {
-				if services, err = m.store.ListServices(ctx, machine.WorkspaceID, machine.ID); err != nil {
-					return err
-				}
-				if err := m.spawn(ctx, machine, services, operation); err != nil {
-					return err
-				}
-				return m.imagesUpdatedEvent(ctx, machine, changes)
-			}
-		}
-		if machine.Status == domain.DevMachineStatusPaused || machine.Status == domain.DevMachineStatusStopped {
-			if machine.Status == domain.DevMachineStatusPaused {
-				if err := m.store.RevokeMachineAccess(ctx, machine.ID); err != nil {
-					return err
-				}
-			}
-			serviceSecrets, err := m.serviceSecrets(ctx, machine, services)
-			if err != nil {
-				return err
-			}
-			if err := m.runtime.Start(ctx, machine, services, serviceSecrets); err != nil {
-				if errors.Is(err, ErrRuntimeIncomplete) {
-					log.WithField("machine_id", machine.ID).WithError(err).Info("provisioning incomplete machine runtime on start")
-					return m.spawn(ctx, machine, services, operation)
-				}
-				return err
-			}
-			for _, service := range services {
-				if service.ContainerID == nil || (service.ServiceType == "agent" && (machine.Status != domain.DevMachineStatusPaused || (service.Status != "running" && service.Status != "paused"))) {
-					continue
-				}
-				_ = m.store.UpdateServiceRuntime(ctx, service.ID, *service.ContainerID, "running", "healthy", nil)
-			}
-			m.syncTerminalSignInsAfterStart(ctx, machine)
-			m.cleanSettledJournalsAfterStart(ctx, machine)
-			return m.setStateAndEventForOperation(ctx, machine, operation, domain.DevMachineStatusRunning, "machine.started", nil, false)
-		}
-		return nil
+	case domain.DevMachineOpSpawn, domain.DevMachineOpStart:
+		return m.start(ctx, machine, services, operation)
 	case domain.DevMachineOpPause:
 		if machine.Status == domain.DevMachineStatusPaused {
 			return m.store.RevokeMachineAccess(ctx, machine.ID)
@@ -835,7 +776,7 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 		m.environmentEnded(ctx, machine)
 		return m.setStateAndEventForOperation(ctx, machine, operation, domain.DevMachineStatusPaused, "machine.paused", nil, false)
 	case domain.DevMachineOpStop:
-		if machine.Status == domain.DevMachineStatusStopped {
+		if machine.Status == domain.DevMachineStatusStopped && !machine.HasCapacityReservation() {
 			return nil
 		}
 		updated, err := m.store.SetMachineStateForOperation(ctx, machine.ID, operation.Generation, false, domain.DevMachineStatusStopping, nil, nil, nil, nil)
@@ -1009,6 +950,70 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 	default:
 		return fmt.Errorf("invalid_operation: unsupported action %s", operation.Action)
 	}
+}
+
+// start admits only operations that will provision or resume a runtime. A
+// replay against an already settled machine must not leave a reservation.
+func (m *Manager) start(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService, operation *domain.DevMachineOperation) error {
+	provision := operation.Action == domain.DevMachineOpSpawn
+	if !provision {
+		switch machine.Status {
+		case domain.DevMachineStatusFailed, domain.DevMachineStatusSpawning, domain.DevMachineStatusQueued:
+			provision = true
+		case domain.DevMachineStatusPaused, domain.DevMachineStatusStopped:
+			// Resume the existing services.
+		default:
+			return nil
+		}
+	}
+	if err := m.admit(ctx, machine); err != nil {
+		return err
+	}
+	if provision {
+		return m.spawn(ctx, machine, services, operation)
+	}
+	if machine.Status == domain.DevMachineStatusStopped {
+		// A stopped machine runs no processes: it starts on the
+		// installed release's images.
+		changes, err := m.replaceOutdatedServices(ctx, machine, services)
+		if err != nil {
+			return err
+		}
+		if len(changes) > 0 {
+			if services, err = m.store.ListServices(ctx, machine.WorkspaceID, machine.ID); err != nil {
+				return err
+			}
+			if err := m.spawn(ctx, machine, services, operation); err != nil {
+				return err
+			}
+			return m.imagesUpdatedEvent(ctx, machine, changes)
+		}
+	}
+	if machine.Status == domain.DevMachineStatusPaused {
+		if err := m.store.RevokeMachineAccess(ctx, machine.ID); err != nil {
+			return err
+		}
+	}
+	serviceSecrets, err := m.serviceSecrets(ctx, machine, services)
+	if err != nil {
+		return err
+	}
+	if err := m.runtime.Start(ctx, machine, services, serviceSecrets); err != nil {
+		if errors.Is(err, ErrRuntimeIncomplete) {
+			log.WithField("machine_id", machine.ID).WithError(err).Info("provisioning incomplete machine runtime on start")
+			return m.spawn(ctx, machine, services, operation)
+		}
+		return err
+	}
+	for _, service := range services {
+		if service.ContainerID == nil || (service.ServiceType == "agent" && (machine.Status != domain.DevMachineStatusPaused || (service.Status != "running" && service.Status != "paused"))) {
+			continue
+		}
+		_ = m.store.UpdateServiceRuntime(ctx, service.ID, *service.ContainerID, "running", "healthy", nil)
+	}
+	m.syncTerminalSignInsAfterStart(ctx, machine)
+	m.cleanSettledJournalsAfterStart(ctx, machine)
+	return m.setStateAndEventForOperation(ctx, machine, operation, domain.DevMachineStatusRunning, "machine.started", nil, false)
 }
 
 func (m *Manager) spawn(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService, operation *domain.DevMachineOperation) error {
@@ -2093,7 +2098,7 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 		}).Warn("host disk free-space floor breached; stopping dev machine")
 		return
 	}
-	if machine.Status != machine.DesiredStatus {
+	if machine.Status != machine.DesiredStatus || (machine.DesiredStatus == domain.DevMachineStatusStopped && machine.HasCapacityReservation()) {
 		switch machine.DesiredStatus {
 		case domain.DevMachineStatusDestroyed:
 			m.cancelActiveRuns(ctx, machine.ID, nil, "")
@@ -2161,6 +2166,10 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 			secrets, secretErr := m.serviceSecrets(ctx, machine, runtimeServices)
 			if secretErr != nil {
 				log.WithField("machine_id", machine.ID).WithError(secretErr).Warn("runtime recovery secrets failed")
+				return
+			}
+			if err := m.admit(ctx, machine); err != nil {
+				log.WithField("machine_id", machine.ID).WithError(err).Debug("runtime recovery admission deferred")
 				return
 			}
 			networkName, volumeName, containers, spawnErr := m.runtime.Spawn(ctx, machine, runtimeServices, secrets)

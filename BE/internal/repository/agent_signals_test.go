@@ -227,13 +227,6 @@ func TestDeferredOperationsWaitWithoutConsumingAttempts(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, again, "a waiting operation is not leased before its retry time")
 	require.NoError(t, store.DeferOperation(ctx, op.ID, "stale-owner", "x", "y", time.Minute), "a non-owner cannot change it")
-	allocations, err := store.ListResourceAllocations(ctx)
-	require.NoError(t, err)
-	found := false
-	for _, a := range allocations {
-		found = found || a.MachineID == *claimed.MachineID
-	}
-	require.True(t, found, "a running machine holds its allocation")
 }
 
 // A Codex thread ID and an OpenCode session ID (ses_…, with an underscore)
