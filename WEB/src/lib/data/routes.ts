@@ -34,6 +34,8 @@ export interface ContentSection {
 	heading: string;
 	body: string;
 	list?: string[];
+	/** Commands and config snippets, rendered verbatim as code blocks. */
+	code?: { label: string; file?: string; text: string }[];
 	links?: { label: string; href: string }[];
 }
 
@@ -92,6 +94,7 @@ export const HUBS: Record<string, Hub> = {
 			{ slug: 'teams-and-access-control', label: 'Teams & Access Control', href: '/features/teams-and-access-control', description: 'Public and private teams, workspace roles, invite links and scoped API tokens.' },
 			{ slug: 'analytics-insights', label: 'Analytics & Insights', href: '/features/analytics-insights', description: 'Workspace and team overviews, burn-up trends, and configurable issue insights.' },
 			{ slug: 'dev-machines', label: 'Dev Machines', href: '/features/dev-machines', description: 'Opt-in multi-container coding environments with agent providers and issue worktrees.' },
+			{ slug: 'developer-platform', label: 'Developer Platform', href: '/features/developer-platform', description: 'The kuayle CLI, the MCP server for coding agents, the HTTP API and signed webhooks.' },
 			{ slug: 'wiki', label: 'Wiki', href: '/features/wiki', description: 'Team and project wikis with a folder tree, version history, read-only publishing, backlinks and a daily registry.' }
 		]
 	},
