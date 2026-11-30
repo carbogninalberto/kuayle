@@ -300,8 +300,7 @@ func (s *AgentTaskService) step(ctx context.Context, task domain.AgentTask) erro
 		}
 		return nil
 	}
-	// A pipeline's tick, or a workflow step waiting for a review, CI or a
-	// timeout, was woken.
+	// Between turns, an event or poll wakes the pipeline in awaiting_review.
 	if task.State == "awaiting_review" && task.Pipeline {
 		return s.pipelineTick(ctx, task)
 	}

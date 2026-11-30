@@ -493,9 +493,7 @@ export const agentTasks = {
 	pause: (slug: string, id: string, mode: WorkflowPauseMode) =>
 		api.post<AgentTask>(`${task(slug, id)}/pause`, { mode }),
 	resume: (slug: string, id: string) => api.post<AgentTask>(`${task(slug, id)}/resume`, {}),
-	// What moving the task to the newest version of its workflow would do
-	// (nothing changes), and the move itself. Creator only; a task that
-	// cannot be moved answers 409 with the reason.
+	// Lets the creator resume a task paused by its provider's usage limit.
 	resumeUsageLimit: (slug: string, id: string) => api.post<AgentTask>(`${task(slug, id)}/resume`, {}),
 	cancelUsageLimitResume: (slug: string, id: string) => api.delete<AgentTask>(`${task(slug, id)}/resume`),
 	// A retry on an issue whose work was merged answers 409 MERGED_WORK naming

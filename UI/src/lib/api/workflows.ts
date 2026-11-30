@@ -237,10 +237,7 @@ export interface WorkflowStep {
 	finished_at?: string | null;
 	/** Seconds the step spent paused by a person. */
 	paused_seconds?: number;
-	/**
-	 * The approved merge a ship approval or the merge step after it carries out
-	 * (KUA-209); `failure` says why it ended without merging.
-	 */
+	/** Merge details recorded for this historical step, including any failure. */
 	merge?: (MergeWait & { actor_id?: string; method?: string; failure?: string }) | null;
 	/**
 	 * What a CI step judged (KUA-215); on any step, `branch` is what it last
@@ -322,7 +319,7 @@ export interface WorkflowStepRun extends RunUsage {
 	role?: string | null;
 }
 
-export type WorkflowStatus = 'entering' | 'running' | 'waiting' | 'paused' | 'done' | 'failed';
+export type WorkflowStatus = 'running' | 'waiting' | 'paused' | 'done' | 'failed';
 
 /** A task's workflow: its graph and the path it took. */
 export interface TaskWorkflow {
@@ -351,10 +348,6 @@ export interface TaskWorkflow {
 	/** Set while a person's pause holds the workflow. */
 	paused_at?: string | null;
 	pause_request?: 'now' | 'after_step' | null;
-	/**
-	 * Set while the task waits at its workflow's ship approval and approving
-	 * it, or accepting the task, merges the pull request (KUA-216).
-	 */
 	/** The workflow's pauses, resumes and version moves, oldest first. */
 	pauses?: WorkflowPauseEvent[];
 }

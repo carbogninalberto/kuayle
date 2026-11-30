@@ -55,9 +55,8 @@ func orchestratedProfiles() (planner, implementer, reviewer uuid.UUID, profiles 
 	return planner, implementer, reviewer, profiles
 }
 
-// KUA-216: an approval reached after CI passed whose approved path runs
-// through agent steps to done is the ship approval; a plan's approval, which
-// also leads to agents, is not.
+// In a legacy graph, the path from passing CI through approval and agent
+// steps to done identifies a merge after those agents finish (KUA-216).
 func TestAnApprovalBeforeAgentStepsThatEndDoneIsTheShipApproval(t *testing.T) {
 	planner, implementer, reviewer, profiles := orchestratedProfiles()
 	g := orchestratedGraph(planner, implementer, reviewer)

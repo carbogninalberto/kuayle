@@ -412,8 +412,8 @@ func TestBuiltinWorkflowGraphsRunLeftToRight(t *testing.T) {
 	}
 }
 
-// KUA-209: the ship approval is the person's go-ahead to merge: its approved
-// transition leads to a done end (it merges) or to a merge step (that merges).
+// The legacy templates encode a merge with an approved transition to done
+// or to a merge step (KUA-209).
 func TestShipApprovalIsTheApprovalBeforeDoneOrTheMerge(t *testing.T) {
 	implementer, reviewer, profiles := exampleProfiles()
 	loop := ReviewLoopWorkflowGraph(implementer, reviewer)

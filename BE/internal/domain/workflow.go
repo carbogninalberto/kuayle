@@ -713,18 +713,15 @@ func (g WorkflowGraph) Iteration(node WorkflowNode, profiles map[uuid.UUID]Agent
 }
 
 const (
-	// ShipMergesOnApproval: approving merges the pull request before the
-	// workflow leaves the approval for its done end.
+	// ShipMergesOnApproval identifies a legacy approval that led straight to done.
 	ShipMergesOnApproval = "approval"
-	// ShipMergesAtMergeStep: approving leads to a merge step, which merges.
+	// ShipMergesAtMergeStep identifies a legacy approval that led to a merge step.
 	ShipMergesAtMergeStep = "merge_step"
-	// ShipMergesAfterAgents: approving leads through agent steps to a done
-	// end; Kuayle merges when the workflow reaches that end (KUA-216).
+	// ShipMergesAfterAgents identifies a legacy approval that led through agent steps to done.
 	ShipMergesAfterAgents = "after_agents"
 )
 
-// ShipApproval reports whether an approval node is the workflow's ship
-// approval, the person's go-ahead to merge, and how its merge is carried out.
+// ShipApproval classifies the merge path of an approval in a legacy graph.
 // Its approved transition (or its "else" without one) leads:
 //
 //   - straight to an end that finishes as done (ShipMergesOnApproval), or to a
@@ -735,9 +732,7 @@ const (
 //     (ShipMergesAfterAgents, KUA-216). The CI condition tells a go-ahead to
 //     ship from a plan's approval, which also leads to agents.
 //
-// Kuayle then merges the task's pull request once it is approved, and marks a
-// draft pull request ready for review when the approval is entered. It
-// returns "" for any other node.
+// It returns "" for any other node.
 func (g WorkflowGraph) ShipApproval(node WorkflowNode, profiles map[uuid.UUID]AgentProfile) string {
 	if node.Type != WorkflowNodeApproval {
 		return ""

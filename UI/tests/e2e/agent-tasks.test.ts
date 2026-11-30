@@ -296,14 +296,7 @@ async function fixture(page: Page) {
 			if (path.endsWith('/accept')) {
 				state.accepts.push(req.postDataJSON());
 				if (state.acceptError) return route.fulfill(state.acceptError);
-				// At the ship approval accepting approves it: Kuayle merges first.
-				state.task = state.workflowView?.ship_merge
-					? {
-							...state.task,
-							reason: 'Workflow · Ready to ship: approved; Kuayle is merging pull request #12 once every check passes',
-							updated_at: new Date(Date.parse(state.task.updated_at) + 1000).toISOString()
-						}
-					: { ...state.task, state: 'completed', reason: 'Accepted in Kuayle by Owner' };
+				state.task = { ...state.task, state: 'completed', reason: 'Accepted in Kuayle by Owner' };
 				return route.fulfill({ json: state.task });
 			}
 			if (path.endsWith('/retry')) {
@@ -1015,8 +1008,6 @@ test('accepts work awaiting review in Kuayle without merging, after confirmation
 	await expect(task.getByRole('link', { name: 'Open pull request', exact: true })).toBeVisible();
 });
 
-// KUA-216: at its workflow's ship approval, Accept approves the merge, and
-// the confirmation says so; at any other wait it accepts without merging.
 const taskPort = (over: any) => ({
 	label: null,
 	source: 'task',

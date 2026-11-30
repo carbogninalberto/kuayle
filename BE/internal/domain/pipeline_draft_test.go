@@ -164,8 +164,7 @@ func TestDraftPipelineSaysWhyNot(t *testing.T) {
 			g.Edges = append(g.Edges, WorkflowEdge{ID: "check-in-denied", Source: "check-in", Target: "implement", Condition: WorkflowApprovalDenied})
 		}, "early_approval", "check-in"},
 		{"code changed after the approval", func(g *WorkflowGraph) {
-			// The ship approval leads to an agent that changes code, and
-			// Kuayle merges at the end (ShipMergesAfterAgents).
+			// The fixture routes approval through a code change before the merge.
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "changelog", Type: WorkflowNodeAgent, Label: "Changelog", ProfileID: &implementer})
 			edge(g, "ship-approved").Target = "changelog"
 			g.Edges = append(g.Edges, WorkflowEdge{ID: "changelog-done", Source: "changelog", Target: "done", Condition: WorkflowAgentFinished})

@@ -371,8 +371,8 @@ func validatePipelineTx(ctx context.Context, tx *sqlx.Tx, ws uuid.UUID, raw json
 	return json.Marshal(pipeline)
 }
 
-// usesProfile matches a version whose graph steps, pipeline roster or lead
-// run the profile $2.
+// usesProfile matches versions that reference profile $2 in a pipeline
+// roster, a lead, or a stored graph node.
 const usesProfile = `(v.graph->'nodes' @> jsonb_build_array(jsonb_build_object('profile_id',$2::text))
  OR v.graph->'roster' @> jsonb_build_array(jsonb_build_object('profile_id',$2::text)) OR v.graph->'lead'->>'profile_id' = $2::text)`
 

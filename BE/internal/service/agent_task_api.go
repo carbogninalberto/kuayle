@@ -185,10 +185,8 @@ func (s *AgentTaskService) Accept(ctx context.Context, ws, id uuid.UUID, generat
 	return s.accept(ctx, ws, id, generation, false)
 }
 
-// AcceptAsApprover lets the task's creator or a workspace owner/admin accept
-// it from an approved assistant request. The assistant's request is to
-// accept without merging, and its approval says so, so it never merges, also
-// at a ship approval.
+// AcceptAsApprover lets the task's creator or a workspace owner/admin complete
+// it through an approved assistant request without merging its pull request.
 func (s *AgentTaskService) AcceptAsApprover(ctx context.Context, ws, id uuid.UUID, generation int64) (*domain.AgentTask, error) {
 	return s.accept(ctx, ws, id, generation, true)
 }
@@ -211,8 +209,8 @@ func (s *AgentTaskService) accept(ctx context.Context, ws, id uuid.UUID, generat
 // task now: it is archived, or one of its agent profiles was archived.
 var ErrWorkflowUnusable = errors.New("the workflow cannot start a task")
 
-// WorkflowStepError is a task start refused because the profile of one of the
-// workflow's agent steps cannot run. Its text is written for the user and
+// WorkflowStepError is a task start refused because a pipeline role's
+// profile cannot run. Its text is written for the user and
 // names only what they configured; the cause keeps the HTTP status.
 type WorkflowStepError struct {
 	Workflow, Step, Profile, Reason string
