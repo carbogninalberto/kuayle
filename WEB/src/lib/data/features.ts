@@ -489,7 +489,7 @@ export const features: ContentRegistry = {
 				heading: 'Agent tasks, automations and workflows',
 				body: 'Delegate an issue to coding agents and follow their work through review. In a team workflow, implementers and reviewers share a task room with you. You can give them instructions there and assign a lead to coordinate phases, call in reviewers and report progress.',
 				list: [
-					'Design a graph workflow or edit the phases, roles and checks in a team pipeline',
+					'Edit the phases, roles and checks of a team pipeline',
 					'Track checks and review verdicts for the current commit before merge',
 					'Browse the file tree, preview committed files and inspect changes in the Files panel',
 					'Open pull requests from completed work and follow up on CI failures and comments',
@@ -513,7 +513,7 @@ export const features: ContentRegistry = {
 				list: [
 					'Small 2 vCPU/4 GB, medium 4 vCPU/8 GB, large 8 vCPU/16 GB, or a custom size',
 					'Task machines shared by up to 10 tasks, each in its own checkout',
-					'Filesystem, shell, root-checkout Git, browser and agent activity events',
+					'Agent task, lifecycle and resource events recorded per machine',
 					'Disabled by default; requires a separate wildcard domain',
 					'Not available in workspaces that use private teams'
 				]

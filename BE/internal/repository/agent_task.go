@@ -579,6 +579,15 @@ func (r *AgentTaskRepository) FinishCancellation(ctx context.Context, claimed do
 		// A person paused the workflow while its agent worked: the attempt is
 		// stopped, and the task waits to be resumed.
 		target, reason = "blocked", workflowPausedReason
+		if !task.RunsWorkflow() {
+			// Its graph workflow was removed while the pause stopped the
+			// agent (migration 216): nothing can resume it, a retry
+			// continues it on the Standard flow.
+			if err = tx.GetContext(ctx, task, `UPDATE agent_tasks SET workflow_paused_at=NULL WHERE id=$1 RETURNING *`, task.ID); err != nil {
+				return err
+			}
+			reason = removedGraphPausedReason
+		}
 	} else if task.LiveInterrupting() && !task.FailurePending {
 		// A person interrupted the agent to deliver a message: one action,
 		// stopped and continued on the same session. A continuation that

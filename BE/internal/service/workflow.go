@@ -274,33 +274,11 @@ func summaryOf(w repository.WorkflowDetail) WorkflowSummary {
 	return out
 }
 
-// standardView is the Standard workflow as the workspace runs it: its edited
-// copy, else the built-in flow. For the editor, the built-in graph is the
-// editable copy (the workspace's implementer on the implement step), so a
-// first save is valid as it is.
-func (s *WorkflowService) standardView(ctx context.Context, ws uuid.UUID, editable bool) (*WorkflowView, error) {
-	override, err := s.repo.StandardOverride(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	if override != nil {
-		versions, err := s.repo.Versions(ctx, ws, override.ID)
-		if err != nil {
-			return nil, err
-		}
-		return &WorkflowView{WorkflowSummary: summaryOf(*override), Versions: versions}, nil
-	}
-	view := &WorkflowView{WorkflowSummary: standardSummary(), Versions: []domain.WorkflowVersion{}}
-	if editable {
-		implementer, _, err := s.builtinProfileIDs(ctx, ws)
-		if err != nil {
-			return nil, err
-		}
-		if view.Graph, err = json.Marshal(standardCopy(implementer)); err != nil {
-			return nil, err
-		}
-	}
-	return view, nil
+// standardView is the built-in Standard flow, read-only: every task without
+// a workflow runs it. Workflows are pipelines; the flow itself is no longer
+// an editable graph.
+func (s *WorkflowService) standardView(context.Context, uuid.UUID, bool) (*WorkflowView, error) {
+	return &WorkflowView{WorkflowSummary: standardSummary(), Versions: []domain.WorkflowVersion{}}, nil
 }
 
 func (s *WorkflowService) List(ctx context.Context, ws uuid.UUID) (*WorkflowList, error) {
@@ -357,10 +335,10 @@ func (s *WorkflowService) Get(ctx context.Context, ws uuid.UUID, id string) (*Wo
 }
 
 // WorkflowRequest creates or saves a workflow. Template names a built-in
-// starting point instead of a graph: "review_loop", "full_cycle" or
-// "standard", or, while pipelines are on, their pipeline versions
-// ("review_loop_pipeline", "full_cycle_pipeline", "standard_pipeline") or
-// the pipeline "team".
+// pipeline to start from instead of a graph, while pipelines are on:
+// "review_loop_pipeline", "full_cycle_pipeline", "standard_pipeline" or
+// "team". The graph templates ("review_loop", "full_cycle", "standard") are
+// refused, as graphs were removed.
 type WorkflowRequest struct {
 	Name            string          `json:"name"`
 	Description     string          `json:"description"`
@@ -485,7 +463,15 @@ func (s *WorkflowService) Create(ctx context.Context, ws uuid.UUID, in WorkflowR
 	graph := in.Graph
 	if in.Template != "" {
 		pipeline := in.Template == "team" || strings.HasSuffix(in.Template, pipelineTemplateSuffix)
-		if pipeline && !s.tasks.PipelinesEnabled() {
+		if !pipeline {
+			// Refused before the built-in profiles are ensured, so a refused
+			// request changes nothing.
+			if _, ok := graphTemplate(in.Template, uuid.Nil, uuid.Nil); ok {
+				return nil, ErrGraphWorkflowsRemoved
+			}
+			return nil, &ErrInvalidWorkflowInput{"unknown template"}
+		}
+		if !s.tasks.PipelinesEnabled() {
 			return nil, ErrPipelinesDisabled
 		}
 		implementer, reviewer, err := s.builtinProfileIDs(ctx, ws)
@@ -496,7 +482,7 @@ func (s *WorkflowService) Create(ctx context.Context, ws uuid.UUID, in WorkflowR
 		switch {
 		case in.Template == "team":
 			template = domain.TeamPipeline(implementer, reviewer)
-		case pipeline:
+		default:
 			profiles, err := s.repo.ActiveProfiles(ctx, ws)
 			if err != nil {
 				return nil, err
@@ -504,12 +490,6 @@ func (s *WorkflowService) Create(ctx context.Context, ws uuid.UUID, in WorkflowR
 			if template, err = pipelineTemplate(in.Template, implementer, reviewer, profiles); err != nil {
 				return nil, err
 			}
-		default:
-			g, ok := graphTemplate(in.Template, implementer, reviewer)
-			if !ok {
-				return nil, &ErrInvalidWorkflowInput{"unknown template"}
-			}
-			template = g
 		}
 		if graph, err = json.Marshal(template); err != nil {
 			return nil, err
@@ -535,7 +515,9 @@ func (s *WorkflowService) Save(ctx context.Context, ws uuid.UUID, id string, in 
 		return nil, repository.ErrWorkflowDenied
 	}
 	if id == domain.StandardWorkflowID {
-		return s.saveStandard(ctx, ws, actor, in)
+		// The built-in flow runs every task without a workflow; it is not
+		// an editable graph.
+		return nil, ErrGraphWorkflowsRemoved
 	}
 	workflowID, err := uuid.Parse(id)
 	if err != nil {
@@ -556,41 +538,6 @@ func (s *WorkflowService) Save(ctx context.Context, ws uuid.UUID, id string, in 
 	return &summary, nil
 }
 
-// saveStandard stores an edit of the Standard workflow: the first edit
-// creates the workspace's copy (expected version 0), later ones add versions.
-// Its name stays "Standard".
-func (s *WorkflowService) saveStandard(ctx context.Context, ws, actor uuid.UUID, in WorkflowRequest) (*WorkflowSummary, error) {
-	_, description, err := validateWorkflowMeta("Standard", in.Description)
-	if err != nil {
-		return nil, err
-	}
-	// Every task without another workflow runs Standard.
-	if domain.WorkflowKind(in.Graph) != domain.WorkflowKindGraph {
-		return nil, &ErrInvalidWorkflowInput{"the Standard workflow stays a graph"}
-	}
-	if err = s.requireStartable(ctx, ws, in.Graph); err != nil {
-		return nil, err
-	}
-	override, err := s.repo.StandardOverride(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	var saved *repository.WorkflowDetail
-	switch {
-	case override == nil && in.ExpectedVersion != 0, override != nil && in.ExpectedVersion == 0:
-		return nil, repository.ErrWorkflowStale
-	case override == nil:
-		saved, err = s.repo.CreateStandardOverride(ctx, ws, actor, description, in.Graph)
-	default:
-		saved, err = s.repo.SaveVersion(ctx, ws, override.ID, actor, in.ExpectedVersion, override.Name, description, in.Graph)
-	}
-	if err != nil {
-		return nil, err
-	}
-	summary := summaryOf(*saved)
-	return &summary, nil
-}
-
 // Duplicate copies a workflow's latest version (or the Standard flow) into
 // a new workflow.
 func (s *WorkflowService) Duplicate(ctx context.Context, ws uuid.UUID, id, name string) (*WorkflowSummary, error) {
@@ -604,11 +551,7 @@ func (s *WorkflowService) Duplicate(ctx context.Context, ws uuid.UUID, id, name 
 	var graph json.RawMessage
 	var description, source string
 	if id == domain.StandardWorkflowID {
-		standard, err := s.standardView(ctx, ws, true)
-		if err != nil {
-			return nil, err
-		}
-		graph, source, description = standard.Graph, "Standard", standard.Description
+		return nil, ErrGraphWorkflowsRemoved
 	} else {
 		workflowID, err := uuid.Parse(id)
 		if err != nil {
@@ -653,22 +596,12 @@ func (s *WorkflowService) Archive(ctx context.Context, ws uuid.UUID, id string) 
 	return s.repo.ArchiveWorkflow(ctx, ws, workflowID, actor)
 }
 
-// Delete removes a workflow for good. Deleting "standard" discards the
-// workspace's edits and restores the built-in Standard workflow.
+// Delete removes a workflow for good. The built-in Standard workflow cannot
+// be deleted.
 func (s *WorkflowService) Delete(ctx context.Context, ws uuid.UUID, id string) error {
 	actor, _, err := s.access(ctx, ws)
 	if err != nil {
 		return err
-	}
-	if id == domain.StandardWorkflowID {
-		override, err := s.repo.StandardOverride(ctx, ws)
-		if err != nil {
-			return err
-		}
-		if override == nil {
-			return repository.ErrWorkflowNotFound
-		}
-		return s.repo.DeleteWorkflow(ctx, ws, override.ID, actor)
 	}
 	workflowID, err := uuid.Parse(id)
 	if err != nil {
