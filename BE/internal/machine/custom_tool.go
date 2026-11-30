@@ -294,6 +294,14 @@ func (m *Manager) runTool(ctx context.Context, machine *domain.DevMachine, op *d
 		Started:   func(id string) error { return m.store.StartToolRun(runCtx, *op, id) },
 		Output:    output.WriteDocker,
 	}
+	observer.FlushOutput = func(final bool) error {
+		if final {
+			if err := output.Finish(); err != nil {
+				return err
+			}
+		}
+		return writer.flush()
+	}
 	result, execErr := m.runtime.RunTool(runCtx, machine, execution, image, observer)
 	if execErr == nil {
 		execErr = output.Finish()

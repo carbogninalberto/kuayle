@@ -234,7 +234,7 @@ func (r *DockerRuntime) RemoveCheckServices(ctx context.Context, machine *domain
 	}
 	networkName := checkNetworkName(machine, run)
 	_, _ = r.client.NetworkDisconnect(ctx, networkName, client.NetworkDisconnectOptions{Container: "kuayle-" + machine.RoutingKey + "-" + checkContainerKey(run, step), Force: true})
-	cleanup = append(cleanup, r.removeManagedNetwork(ctx, networkName, machine.ID))
+	cleanup = append(cleanup, r.removeManagedNetwork(ctx, networkName, machine))
 	return errors.Join(cleanup...)
 }
 

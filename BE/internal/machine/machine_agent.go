@@ -20,7 +20,7 @@ import (
 
 const machineAgent = "/usr/local/bin/kuayle-machine-agent"
 
-var errRetryMachineLaunch = errors.New("retry machine agent launch")
+var ErrRetryMachineLaunch = errors.New("retry machine agent launch")
 
 func machineAgentPhase(run *domain.DevMachineAgentRun) string {
 	phase := "main"
@@ -54,12 +54,12 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 	var terminal string
 	following := false
 	defer func() {
-		if err == nil || errors.Is(err, ErrAgentDetached) || errors.Is(err, ErrAgentContainerGone) || errors.Is(err, errRetryMachineLaunch) {
+		if err == nil || errors.Is(err, ErrAgentDetached) || errors.Is(err, ErrAgentContainerGone) || errors.Is(err, ErrRetryMachineLaunch) {
 			return
 		}
 		authorityLost := errors.Is(err, repository.ErrAgentTaskUnauthorized) || errors.Is(err, sql.ErrNoRows)
 		if !following && !authorityLost && ctx.Err() != context.DeadlineExceeded {
-			err = errors.Join(errRetryMachineLaunch, err)
+			err = errors.Join(ErrRetryMachineLaunch, err)
 			return
 		}
 		if terminal == "" {
@@ -79,7 +79,7 @@ func (r *DockerRuntime) runMachineAgent(ctx context.Context, m *domain.DevMachin
 		return nil, err
 	}
 	c := inspected.Container
-	if c.Config == nil || !ownedByMachine(c.Config.Labels, m.ID) || c.Config.Labels["com.kuayle.workspace-id"] != m.WorkspaceID.String() || c.Config.Labels["com.kuayle.service"] != "terminal" || c.HostConfig == nil || c.HostConfig.ReadonlyRootfs {
+	if c.Config == nil || !r.resourceOwned(c.Config.Labels, m) || c.Config.Labels["com.kuayle.workspace-id"] != m.WorkspaceID.String() || c.Config.Labels["com.kuayle.service"] != "terminal" || c.HostConfig == nil || c.HostConfig.ReadonlyRootfs {
 		return nil, fmt.Errorf("agent terminal needs provisioning")
 	}
 	terminal = c.ID
@@ -282,11 +282,11 @@ func (r *DockerRuntime) followMachineAgent(ctx context.Context, terminal, id, ph
 					// replaced. The winning lease still owns this phase.
 					claim, err := r.execOutput(follow, terminal, []string{machineAgent, "lookup", phase})
 					if err != nil {
-						return nil, errors.Join(errRetryMachineLaunch, err)
+						return nil, errors.Join(ErrRetryMachineLaunch, err)
 					}
 					current, pending := strings.CutPrefix(claim, "pending ")
 					if current != "" && (current != id || pending && (observer == nil || !observer.ReattachOnly)) {
-						return nil, errRetryMachineLaunch
+						return nil, ErrRetryMachineLaunch
 					}
 					return nil, ErrAgentContainerGone
 				}

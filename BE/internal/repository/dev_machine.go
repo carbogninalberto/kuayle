@@ -143,6 +143,8 @@ const activeDevMachineCountPredicate = `(status NOT IN ('destroyed','failed','ex
 
 type DevMachineRepository struct {
 	db              *sqlx.DB
+	workerMachine   *uuid.UUID // fixed for a remote operation store
+	workerOperation uuid.UUID
 	managerTargetID uuid.UUID // target served by manager queries on this store
 }
 
@@ -345,6 +347,9 @@ func (r *DevMachineRepository) UpdateMachineMaxTasks(ctx context.Context, worksp
 }
 
 func (r *DevMachineRepository) GetMachineInternal(ctx context.Context, machineID uuid.UUID) (*domain.DevMachine, error) {
+	if r.workerMachine != nil && machineID != *r.workerMachine {
+		return nil, nil
+	}
 	var machine domain.DevMachine
 	err := r.db.GetContext(ctx, &machine, `SELECT * FROM dev_machines WHERE id=$1 AND execution_target_id=$2`, machineID, r.managerTargetID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -524,8 +529,12 @@ func taskOwnedOperationSQL(op string) string {
 }
 
 func (r *DevMachineRepository) LeaseOperations(ctx context.Context, owner string, limit int, duration time.Duration) ([]domain.DevMachineOperation, error) {
+	return leaseTargetOperations(ctx, r.db, r.managerTargetID, 0, owner, limit, duration)
+}
+
+func leaseTargetOperations(ctx context.Context, q sqlx.QueryerContext, target uuid.UUID, epoch int64, owner string, limit int, duration time.Duration) ([]domain.DevMachineOperation, error) {
 	var operations []domain.DevMachineOperation
-	err := r.db.SelectContext(ctx, &operations, `WITH ranked AS (
+	err := sqlx.SelectContext(ctx, q, &operations, `WITH ranked AS (
 		SELECT o.id, ROW_NUMBER() OVER (
 			PARTITION BY o.machine_id
 			ORDER BY CASE WHEN o.action IN ('teardown','cancel_agent','terminate_terminal') THEN 0 ELSE 1 END,
@@ -560,8 +569,8 @@ func (r *DevMachineRepository) LeaseOperations(ctx context.Context, owner string
 			o.generation DESC, o.created_at
 		LIMIT $1 FOR UPDATE OF o, m SKIP LOCKED
 	) UPDATE dev_machine_operations o SET status='leased', lease_owner=$2,
-		lease_expires_at=NOW()+make_interval(secs => $3), attempts=attempts+1
-	FROM candidates c WHERE o.id=c.id RETURNING o.*`, limit, owner, int(duration.Seconds()), r.managerTargetID)
+		lease_expires_at=NOW()+make_interval(secs => $3), attempts=attempts+1,lease_version=lease_version+1,session_epoch=$5
+	FROM candidates c WHERE o.id=c.id RETURNING o.*`, limit, owner, int(duration.Seconds()), target, epoch)
 	return operations, err
 }
 
@@ -622,6 +631,9 @@ const lifecycleCapacitySQL = `reserved_cpu_millis=CASE WHEN $1::dev_machine_stat
         WHEN ` + liveAllocationStatus + ` THEN GREATEST(reserved_memory_mb,memory_mb) ELSE reserved_memory_mb END`
 
 func (r *DevMachineRepository) SetMachineState(ctx context.Context, machineID uuid.UUID, status domain.DevMachineStatus, networkName, volumeName *string, errorCode, errorMessage *string) error {
+	if r.workerMachine != nil && machineID != *r.workerMachine {
+		return ErrWorkerFence
+	}
 	_, err := r.db.ExecContext(ctx, `UPDATE dev_machines SET `+lifecycleCapacitySQL+`, status=$1::dev_machine_status, docker_network_name=COALESCE($2,docker_network_name),
 		workspace_volume_name=COALESCE($3,workspace_volume_name), last_error_code=$4, last_error_message=$5,
 		started_at=CASE WHEN $1::dev_machine_status='running' THEN COALESCE(started_at,NOW()) ELSE started_at END,
@@ -633,6 +645,9 @@ func (r *DevMachineRepository) SetMachineState(ctx context.Context, machineID uu
 }
 
 func (r *DevMachineRepository) SetMachineStateForOperation(ctx context.Context, machineID uuid.UUID, generation int64, allowStale bool, status domain.DevMachineStatus, networkName, volumeName *string, errorCode, errorMessage *string) (bool, error) {
+	if r.workerMachine != nil && machineID != *r.workerMachine {
+		return false, ErrWorkerFence
+	}
 	result, err := r.db.ExecContext(ctx, `UPDATE dev_machines SET `+lifecycleCapacitySQL+`, status=$1::dev_machine_status, docker_network_name=COALESCE($2,docker_network_name),
 		workspace_volume_name=COALESCE($3,workspace_volume_name), last_error_code=$4, last_error_message=$5,
 		started_at=CASE WHEN $1::dev_machine_status='running' THEN COALESCE(started_at,NOW()) ELSE started_at END,
@@ -650,9 +665,9 @@ func (r *DevMachineRepository) SetMachineStateForOperation(ctx context.Context, 
 func (r *DevMachineRepository) ListTimedOutAgentRuns(ctx context.Context, limit int) ([]domain.DevMachineAgentRun, error) {
 	var runs []domain.DevMachineAgentRun
 	err := r.db.SelectContext(ctx, &runs, `SELECT r.* FROM dev_machine_agent_runs r JOIN dev_machines m ON m.id=r.machine_id
-		WHERE m.execution_target_id=$2 AND r.status='running'
+		WHERE m.execution_target_id=$2 AND ($3::uuid IS NULL OR m.id=$3) AND r.status='running'
 		AND r.started_at IS NOT NULL AND r.started_at + make_interval(secs => r.max_runtime_seconds) <= NOW()
-		ORDER BY r.started_at LIMIT $1`, limit, r.managerTargetID)
+		ORDER BY r.started_at LIMIT $1`, limit, r.managerTargetID, r.workerMachine)
 	return runs, err
 }
 
@@ -755,6 +770,9 @@ func (r *DevMachineRepository) UpsertPolicy(ctx context.Context, policy *domain.
 }
 
 func (r *DevMachineRepository) ListServices(ctx context.Context, workspaceID, machineID uuid.UUID) ([]domain.DevMachineService, error) {
+	if r.workerMachine != nil && machineID != *r.workerMachine {
+		return nil, ErrWorkerFence
+	}
 	var services []domain.DevMachineService
 	err := r.db.SelectContext(ctx, &services, `SELECT s.* FROM dev_machine_services s JOIN dev_machines m ON m.id=s.machine_id
 		WHERE m.workspace_id=$1 AND m.id=$2 ORDER BY s.service_type<>'egress', s.service_key`, workspaceID, machineID)
@@ -844,10 +862,15 @@ func (r *DevMachineRepository) GetRoute(ctx context.Context, routingKey, service
 }
 
 func (r *DevMachineRepository) UpdateServiceRuntime(ctx context.Context, serviceID uuid.UUID, containerID, status, healthStatus string, healthMessage *string) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE dev_machine_services SET container_id=$1, status=$2::varchar, health_status=$3,
+	result, err := r.db.ExecContext(ctx, `UPDATE dev_machine_services SET container_id=$1, status=$2::varchar, health_status=$3,
 		health_message=$4, started_at=CASE WHEN $2::varchar='running' THEN COALESCE(started_at,NOW()) ELSE started_at END,
-		stopped_at=CASE WHEN $2::varchar='stopped' THEN NOW() ELSE stopped_at END WHERE id=$5`,
-		containerID, status, healthStatus, healthMessage, serviceID)
+		stopped_at=CASE WHEN $2::varchar='stopped' THEN NOW() ELSE stopped_at END WHERE id=$5 AND ($6::uuid IS NULL OR machine_id=$6)`,
+		containerID, status, healthStatus, healthMessage, serviceID, r.workerMachine)
+	if err == nil && r.workerMachine != nil {
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrWorkerFence
+		}
+	}
 	return err
 }
 
@@ -1350,7 +1373,7 @@ func (r *DevMachineRepository) GetAgentRun(ctx context.Context, workspaceID, run
 
 func (r *DevMachineRepository) GetAgentRunInternal(ctx context.Context, runID uuid.UUID) (*domain.DevMachineAgentRun, error) {
 	var run domain.DevMachineAgentRun
-	err := r.db.GetContext(ctx, &run, `SELECT * FROM dev_machine_agent_runs WHERE id=$1`, runID)
+	err := r.db.GetContext(ctx, &run, `SELECT * FROM dev_machine_agent_runs WHERE id=$1 AND ($2::uuid IS NULL OR machine_id=$2)`, runID, r.workerMachine)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -2262,7 +2285,7 @@ func (r *DevMachineRepository) ReconcileOrphanedCheckouts(ctx context.Context, l
 	defer tx.Rollback()
 	var checkoutIDs []uuid.UUID
 	if err := tx.SelectContext(ctx, &checkoutIDs, `SELECT c.id FROM dev_machine_checkouts c JOIN dev_machines m ON m.id=c.machine_id
-		WHERE m.execution_target_id=$2 AND c.status IN ('queued','preparing') ORDER BY c.updated_at,c.id LIMIT $1 FOR UPDATE OF c SKIP LOCKED`, limit, r.managerTargetID); err != nil {
+		WHERE m.execution_target_id=$2 AND ($3::uuid IS NULL OR m.id=$3) AND c.status IN ('queued','preparing') ORDER BY c.updated_at,c.id LIMIT $1 FOR UPDATE OF c SKIP LOCKED`, limit, r.managerTargetID, r.workerMachine); err != nil {
 		return 0, err
 	}
 	reconciled := 0

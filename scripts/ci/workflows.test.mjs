@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { planForPaths } from './impact.mjs';
@@ -266,4 +266,29 @@ test('Frontend Security follows the planner and keeps the tag and scheduled npm 
   assert.match(frontend, /if: .*contains\(fromJSON\(needs\.changes\.outputs\.plan\)\.required\.security, 'frontend-security'\)/);
   assert.match(frontend, /if: github\.event_name != 'push' \|\| github\.ref != 'refs\/heads\/main'\n\s+run: node \.\.\/scripts\/ci\/npm-audit\.mjs/);
   assert.match(frontend, /- name: Build check\n\s+run: npm run build/);
+});
+
+test('worker lifecycle waits for TCP and stops before migrations when PostgreSQL stays offline', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/test.yml', import.meta.url), 'utf8');
+  const step = workflow.split('- name: Run authenticated worker Docker lifecycle')[1].split('\n\n')[0];
+  const script = step.split('run: |\n')[1];
+  for (const online of ['yes', 'no']) {
+    const result = spawnSync('bash', ['-e', '-c', `
+      docker() {
+        if [[ $1 == exec ]]; then
+          [[ " $* " == *" -h 127.0.0.1 "* && "$ONLINE" == yes ]]
+        fi
+      }
+      sleep() { :; }
+      go() { echo "go $*"; }
+      ${script}
+    `], { env: { ...process.env, ONLINE: online }, encoding: 'utf8' });
+    if (online === 'yes') {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /go run .* migrate up/);
+    } else {
+      assert.notEqual(result.status, 0);
+      assert.doesNotMatch(result.stdout, /go run/);
+    }
+  }
 });

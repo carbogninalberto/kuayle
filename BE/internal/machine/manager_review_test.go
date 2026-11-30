@@ -3,7 +3,9 @@ package machine
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/agent"
@@ -48,4 +50,27 @@ func TestReviewAttemptsReceiveNoGitHubCredential(t *testing.T) {
 		require.NotContains(t, runtime.agentSecrets, "GITHUB_TOKEN")
 		require.Empty(t, store.installationFullNameCalls, "no GitHub token is even requested")
 	}
+}
+
+type reviewSyncGitHub struct{ publicationGitHubFake }
+
+func (*reviewSyncGitHub) GetReadOnlyRepositoryInstallationToken(context.Context, int64, string) (string, time.Time, error) {
+	return "read-only", time.Now().Add(time.Hour), nil
+}
+
+func TestRemoteTaskVisitSyncUsesReadOnlyToken(t *testing.T) {
+	store, _, manager, _ := restartRunFixture(t)
+	target := uuid.New()
+	store.machine.ExecutionTargetID = &target
+	store.publishedCommit = strings.Repeat("a", 40)
+	manager.github = &reviewSyncGitHub{}
+	var syncToken string
+	rt := &RemoteRuntime{Call: func(_ context.Context, method string, args, _ []any, _ *AgentObserver) error {
+		require.Equal(t, "SyncCheckout", method)
+		syncToken = args[3].(PublishRequest).Token
+		return nil
+	}}
+	manager.runtime = rt
+	require.NoError(t, manager.syncBeforeTaskVisit(context.Background(), store.machine, store.agentRun, nil, &domain.DevMachineCheckout{RepositoryFullName: "acme/app"}))
+	require.Equal(t, "read-only", syncToken)
 }

@@ -46,6 +46,7 @@ var sessionOnlyReasons = []sessionOnlyReason{
 	{PathPrefix: "/api/system/update", Reason: reasonInstanceUpdate},
 	{PathPrefix: "/api/system/backups", Reason: reasonInstanceBackup},
 	{PathPrefix: "/api/system/push/", Reason: "Instance Web Push settings and test delivery require an interactive sysadmin session."},
+	{PathPrefix: "/api/system/execution-targets", Reason: "Worker enrollment and revocation require an interactive instance sysadmin."},
 	{PathPrefix: "/api/system/config", Reason: "Instance configuration shows every operator setting and changes the server (at runtime, or by restarting it); it stays an interactive sysadmin action."},
 	{Method: "POST", PathPrefix: "/api/workspaces", Exact: true, Reason: reasonWorkspaceAdmin},
 	{Method: "POST", PathPrefix: "/api/workspaces/import", Reason: reasonWorkspaceAdmin},

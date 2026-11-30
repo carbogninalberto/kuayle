@@ -145,8 +145,10 @@ export function planForPaths(paths, event = 'pull_request', includeArm64 = false
       if (['BE/internal/domain/personal_access_token.go', 'BE/internal/domain/permission.go'].includes(path)) selectFrontend();
       // The UI sanitizer tests read the class allowlist contract shared with the Go sanitizer.
       if (['BE/pkg/sanitize/editor_classes.go', 'BE/pkg/sanitize/testdata/editor_html_contract.json'].includes(path)) selectFrontend();
-      if (path.endsWith('_test.go')) {
-        if (path === 'BE/internal/machine/docker_integration_test.go') flags.runtime = true;
+      if (path.startsWith('BE/cmd/machine-worker/')) {
+        flags.runtime = true;
+      } else if (path.endsWith('_test.go')) {
+        if (['BE/internal/machine/docker_integration_test.go', 'BE/internal/worker/integration_test.go'].includes(path)) flags.runtime = true;
       } else {
         add(release, ['all-in-one', 'api']);
         add(dev, ['gateway', 'manager']);

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -235,7 +236,7 @@ func (r *DockerRuntime) RunCommand(ctx context.Context, machine *domain.DevMachi
 		if !commandOwned(config, labels) || config.Labels["com.kuayle.command-prep"] != "" {
 			return nil, fmt.Errorf("command container ownership does not match")
 		}
-		return r.resumeExecution(ctx, result.Container, false, nil, observer, false)
+		return r.resumeCommand(ctx, result.Container, observer)
 	} else if !errdefs.IsNotFound(err) {
 		return nil, err
 	}
@@ -277,7 +278,17 @@ func (r *DockerRuntime) RunCommand(ctx context.Context, machine *domain.DevMachi
 	if err != nil {
 		return nil, err
 	}
-	return r.resumeExecution(ctx, container.InspectResponse{ID: result.ID, State: &container.State{Status: "created"}}, false, nil, observer, false)
+	return r.resumeCommand(ctx, container.InspectResponse{ID: result.ID, State: &container.State{Status: "created"}}, observer)
+}
+
+// Once an owned container exists, a lost start or follow response cannot
+// establish whether the approved command ran.
+func (r *DockerRuntime) resumeCommand(ctx context.Context, inspection container.InspectResponse, observer *AgentObserver) (*AgentExecution, error) {
+	result, err := r.resumeExecution(ctx, inspection, false, nil, observer, false)
+	if r.config.Worker && err != nil {
+		return result, errors.Join(ErrWorkerAmbiguous, err)
+	}
+	return result, err
 }
 
 // RemoveCommand deletes a run's container and a write run's prep container.
@@ -392,6 +403,15 @@ func (m *Manager) runCommand(ctx context.Context, machine *domain.DevMachine, op
 			return err
 		}
 		finishOutput = func() error { return errors.Join(stdout.Close(), stderr.Close()) }
+	}
+	finishOutput = sync.OnceValue(finishOutput)
+	observer.FlushOutput = func(final bool) error {
+		if final {
+			if err := finishOutput(); err != nil {
+				return err
+			}
+		}
+		return writer.flush()
 	}
 	flushDone := make(chan error, 1)
 	go func() {

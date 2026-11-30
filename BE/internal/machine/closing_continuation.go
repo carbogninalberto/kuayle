@@ -398,6 +398,12 @@ func (m *Manager) askToClose(ctx context.Context, attempt closingAttempt, asks [
 		Authorize: func() error { return m.store.AuthorizeAgentRun(askCtx, run.ID) },
 		Output:    buffer.WriteDocker,
 	}
+	observer.FlushOutput = func(final bool) error {
+		if final {
+			return buffer.Finish()
+		}
+		return nil
+	}
 	if run.Execution == "machine" {
 		observer.Output, observer.Detach, observer.ReattachOnly = buffer.Write, m.detach, resume
 	}
@@ -407,7 +413,7 @@ func (m *Manager) askToClose(ctx context.Context, attempt closingAttempt, asks [
 		cancel()
 		return false, closingReply{}, errManagerShutdown
 	}
-	if errors.Is(runErr, errRetryMachineLaunch) {
+	if errors.Is(runErr, ErrRetryMachineLaunch) {
 		cancel()
 		return false, closingReply{}, runErr
 	}

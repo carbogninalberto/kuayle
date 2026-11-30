@@ -840,3 +840,27 @@ mount restrictions. Processes with a workspace mount can access the files
 visible on that volume. System packages in the terminal persist until recreation.
 Hard quotas bound the writable layer where supported. In monitored mode the
 host free-space floor protects the Docker data root.
+
+
+### Remote Docker worker trust boundary
+
+The enrollment preview grants control of one registered daemon. Creating a
+target, reading diagnostics and revoking the identity require an interactive,
+unscoped instance sysadmin session. PostgreSQL stores a SHA-256 digest of a
+256-bit bootstrap token. Atomic consumption binds the CSR key and Docker
+data-root marker to one target. The dedicated TLS listener verifies client
+certificates against the installation's worker CA. A peer certificate and
+proof of its private key are required for renewal. The sysadmin who created
+the token and the sysadmin who revoked the worker are recorded.
+
+All database and credential selection runs in the manager. A worker can read
+credentials delivered to processes on its daemon and can misreport their
+results. Revocation blocks future handoffs. Previously delivered provider tokens
+retain the provider's expiry and revocation behavior. The local receipt journal
+stores operation evidence and excludes command bodies, output and credentials.
+A physical action can succeed before its response is lost. The worker preserves
+the uncertain outcome of a publication or approved command. The real Docker
+partition fixture verifies recovery of the original spawned containers after
+a lost result. It also cuts the connection after a persisted log record on both
+agent execution paths. Each original attempt finishes and its redacted output
+replays once. Production placement remains local.

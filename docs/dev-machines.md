@@ -37,7 +37,7 @@ Every Dev Machine belongs to the Docker host that holds its workspace volume.
 For this release the host is the built-in `local` execution target. Manual spawns,
 temporary assistant machines and task machines use it automatically. Their assignment
 persists across stops and manager restarts. Existing host CPU, memory and disk settings
-still apply. Remote workers will be available in a later release.
+still apply. A remote worker can be enrolled for diagnostics.
 
 **Upgrade.** Stop the old machine manager, API and gateway, apply migration 218,
 then start the matching binaries. Older binaries read the previous machine schema.
@@ -46,6 +46,41 @@ deleted machines retained for task history. It preserves volumes, routes and que
 operations. Before rolling back, drain operations and stop the upgraded binaries.
 The down migration removes target configuration and reservations and requires every
 machine to be assigned to `local`.
+
+### Worker enrollment preview
+
+Apply migration 219 and run matching API and manager binaries. Set
+`KUAYLE_WORKER_CONTROL_ADDR` on the manager to the listener address, for example
+`:8443`, and supply its server certificate chain and private key with
+`KUAYLE_WORKER_TLS_CERT` and `KUAYLE_WORKER_TLS_KEY`. The worker verifies the
+public hostname and server chain. For a private PKI, install the root on the
+worker or set `SSL_CERT_FILE`. Use a direct connection or TLS passthrough to the
+manager so it can verify the worker's client certificate.
+
+1. In an interactive instance sysadmin session, send
+   `POST /api/system/execution-targets` with `{"name":"build-host"}`. The
+   response contains `target_id` and `enrollment_token`. The token lasts ten
+   minutes and can be consumed once.
+2. Build `go build ./cmd/machine-worker` from `BE/`. On the worker host,
+   run `./machine-worker -url https://control.example.org:8443` with the token
+   on standard input followed by EOF. The process needs access to its local
+   Unix Docker socket and the daemon's marker volume mountpoint. The default
+   state directory is `/var/lib/kuayle-worker`. Keep it private and persistent.
+   Use `-socket`, `-state` and `-data-root` for nonstandard host paths.
+   Hard quotas are the default. Hosts configured for monitored quotas use
+   `-quota monitored`.
+3. Read `GET /api/system/execution-targets` to inspect the fingerprint, marker,
+   certificate expiry, session epoch and last server-observed health. The worker
+   renews its 24-hour certificate with its current key before expiry. Restart
+   the worker with the same state directory and daemon.
+4. Use `POST /api/system/execution-targets/<target-id>/revoke` to disable that
+   identity and fence its leases. Preserve both the identity directory and
+   Docker data during outage recovery. An expired certificate or a missing
+   marker needs operator intervention.
+
+Production machines continue to use the local daemon. This preview uses
+preloaded runtime images. Worker distribution, workspace grants and browser
+access to remote machines have separate rollout steps.
 
 ## Configuration
 

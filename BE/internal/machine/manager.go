@@ -197,6 +197,16 @@ func (c DiskQuotaConfig) monitored() bool {
 	return monitoredDiskQuotaMode(c.Mode)
 }
 
+type activeRunRegistry struct {
+	mu sync.Mutex
+	// Each lease removes only its own registration when followers overlap.
+	byMachine map[uuid.UUID]map[*activeRun]struct{}
+}
+type activeRun struct {
+	id     uuid.UUID
+	cancel context.CancelFunc
+}
+
 type Manager struct {
 	store         ManagerStore
 	runtime       Runtime
@@ -235,8 +245,7 @@ type Manager struct {
 	detach            chan struct{}
 	detachOnce        sync.Once
 	shutdownDrain     time.Duration
-	activeRunsMu      sync.Mutex
-	activeRuns        map[uuid.UUID]map[uuid.UUID]context.CancelFunc
+	activeRuns        *activeRunRegistry
 	diskQuotaWarnMu   sync.Mutex
 	diskQuotaWarnings map[uuid.UUID]int64
 
@@ -312,7 +321,7 @@ func NewManager(store ManagerStore, runtime Runtime, agents *agent.Registry, git
 		githubKey: githubKey, owner: owner, pollInterval: time.Second, operationSlots: make(chan struct{}, 8),
 		sampleInterval: domain.DevMachineResourceSampleInterval, pruneInterval: resourceSamplePruneInterval,
 		sampleRetryDelay:  resourceSampleRetryDelay,
-		activeRuns:        make(map[uuid.UUID]map[uuid.UUID]context.CancelFunc),
+		activeRuns:        &activeRunRegistry{byMachine: make(map[uuid.UUID]map[*activeRun]struct{})},
 		diskQuotaWarnings: make(map[uuid.UUID]int64),
 		diskQuota:         diskQuota,
 		detach:            make(chan struct{}),
@@ -503,8 +512,8 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 	started := time.Now()
 	operationCtx, cancel := context.WithCancel(ctx)
 	if (operation.Action == domain.DevMachineOpRunAgent || operation.Action == domain.DevMachineOpPublishAgent || operation.Action == domain.DevMachineOpRunCheck) && operation.AgentRunID != nil {
-		m.registerActiveRun(operation.MachineID, *operation.AgentRunID, cancel)
-		defer m.unregisterActiveRun(operation.MachineID, *operation.AgentRunID)
+		unregister := m.activeRuns.register(operation.MachineID, *operation.AgentRunID, cancel)
+		defer unregister()
 	}
 	leaseErrors := make(chan error, 1)
 	renewalDone := make(chan struct{})
@@ -542,6 +551,16 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 	}
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer finalCancel()
+	if operation.SessionEpoch != 0 && (ctx.Err() != nil || lostWorkerGrant(err)) {
+		// The daemon may already have acted. Leave the grant to expire and inspect the same daemon on recovery.
+		return
+	}
+	if errors.Is(err, ErrWorkerVolumeMissing) {
+		err = &terminalOperationError{code: "worker_data_missing", message: err.Error()}
+	}
+	if errors.Is(err, ErrWorkerAmbiguous) {
+		err = &terminalOperationError{code: "worker_interrupted", message: ErrWorkerAmbiguous.Error()}
+	}
 	shutdown := errors.Is(err, errManagerShutdown) || errors.Is(context.Cause(ctx), errManagerShutdown)
 	if err != nil && shutdown && operation.Action == domain.DevMachineOpRunCommand {
 		// The command container was removed. Requeuing would execute an approved command twice.
@@ -588,7 +607,14 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 		m.operationsFailed.Add(1)
 		var terminalErr *terminalOperationError
 		retryable := !errors.As(err, &terminalErr)
-		willRetry, failErr := m.store.FailOperation(finalCtx, operation.ID, m.owner, errorCode(err), safeError(err), retryable)
+		// The remote store expires with the lease. Finish terminal run/machine
+		// state before releasing it. Attempts came from the locked lease row.
+		remoteFinal := operation.SessionEpoch != 0 && (!retryable || operation.Attempts >= operation.MaxAttempts)
+		var willRetry bool
+		var failErr error
+		if !remoteFinal {
+			willRetry, failErr = m.store.FailOperation(finalCtx, operation.ID, m.owner, errorCode(err), safeError(err), retryable)
+		}
 		if failErr != nil {
 			log.WithFields(fields).WithError(failErr).Error("failed to record operation failure")
 			return
@@ -645,6 +671,11 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 			code, message := errorCode(err), safeError(err)
 			_, _ = m.store.SetMachineStateForOperation(finalCtx, operation.MachineID, operation.Generation, false, domain.DevMachineStatusFailed, nil, nil, &code, &message)
 		}
+		if remoteFinal {
+			if _, failErr = m.store.FailOperation(finalCtx, operation.ID, m.owner, errorCode(err), safeError(err), false); failErr != nil {
+				log.WithFields(fields).WithError(failErr).Error("failed to finalize worker operation")
+			}
+		}
 		log.WithFields(fields).WithError(err).Warn("dev machine operation failed")
 		return
 	}
@@ -652,7 +683,7 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 		log.WithFields(fields).WithError(err).Error("failed to complete operation lease")
 		return
 	}
-	if operation.Action == domain.DevMachineOpTeardown {
+	if operation.SessionEpoch == 0 && operation.Action == domain.DevMachineOpTeardown {
 		machine, getErr := m.store.GetMachineInternal(finalCtx, operation.MachineID)
 		if getErr == nil && machine != nil && machine.DeleteRequestedAt != nil && domain.DevMachineSafelyPurgeable(machine) {
 			if purgeErr := m.store.PurgePermanentDeleteRequest(finalCtx, machine.WorkspaceID, machine.ID); purgeErr != nil && !errors.Is(purgeErr, sql.ErrNoRows) {
@@ -924,7 +955,7 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 		if err := m.store.UpdateCheckoutState(ctx, checkout.ID, "preparing", nil); err != nil {
 			return err
 		}
-		_, token, err := m.repositoryToken(ctx, machine, checkout.RepositoryFullName)
+		_, token, err := m.repositoryTokenFor(ctx, machine, checkout.RepositoryFullName, true)
 		if err != nil {
 			return fmt.Errorf("github_token_failed: %w", err)
 		}
@@ -956,6 +987,24 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 		}
 		return m.store.CompleteTerminalSessionClose(ctx, session.ID)
 	case domain.DevMachineOpReconcile:
+		if operation.SessionEpoch != 0 {
+			if err := m.reconcileTimedOutRuns(ctx); err != nil {
+				return err
+			}
+			if err := m.reconcileAssistantProcesses(ctx); err != nil {
+				return err
+			}
+			if _, err := m.store.ReconcileOrphanedCheckouts(ctx, 100); err != nil {
+				return err
+			}
+			m.expireTemporaryMachines(ctx, time.Now())
+			breached := m.reconcileHostDiskFloor(ctx)
+			m.reconcileMachine(ctx, machine, breached, time.Now())
+			if machine.Status == domain.DevMachineStatusRunning && !breached {
+				m.sampleMachine(ctx, machine)
+				return m.syncMachinePorts(ctx, machine, services)
+			}
+		}
 		return nil
 	default:
 		return fmt.Errorf("invalid_operation: unsupported action %s", operation.Action)
@@ -1089,36 +1138,36 @@ func (m *Manager) spawn(ctx context.Context, machine *domain.DevMachine, service
 	})
 }
 
-func (m *Manager) registerActiveRun(machineID, runID uuid.UUID, cancel context.CancelFunc) {
-	m.activeRunsMu.Lock()
-	defer m.activeRunsMu.Unlock()
-	if m.activeRuns[machineID] == nil {
-		m.activeRuns[machineID] = make(map[uuid.UUID]context.CancelFunc)
+func (r *activeRunRegistry) register(machineID, runID uuid.UUID, cancel context.CancelFunc) func() {
+	active := &activeRun{runID, cancel}
+	r.mu.Lock()
+	if r.byMachine[machineID] == nil {
+		r.byMachine[machineID] = make(map[*activeRun]struct{})
 	}
-	m.activeRuns[machineID][runID] = cancel
-}
-
-func (m *Manager) unregisterActiveRun(machineID, runID uuid.UUID) {
-	m.activeRunsMu.Lock()
-	defer m.activeRunsMu.Unlock()
-	delete(m.activeRuns[machineID], runID)
-	if len(m.activeRuns[machineID]) == 0 {
-		delete(m.activeRuns, machineID)
+	r.byMachine[machineID][active] = struct{}{}
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.byMachine[machineID], active)
+		if len(r.byMachine[machineID]) == 0 {
+			delete(r.byMachine, machineID)
+		}
 	}
 }
 
 func (m *Manager) cancelActiveRuns(ctx context.Context, machineID uuid.UUID, runID *uuid.UUID, cancelledBy string) {
-	m.activeRunsMu.Lock()
-	active := make(map[uuid.UUID]context.CancelFunc)
-	for activeRunID, cancel := range m.activeRuns[machineID] {
-		if runID == nil || activeRunID == *runID {
-			active[activeRunID] = cancel
+	m.activeRuns.mu.Lock()
+	var active []*activeRun
+	for run := range m.activeRuns.byMachine[machineID] {
+		if runID == nil || run.id == *runID {
+			active = append(active, run)
 		}
 	}
-	m.activeRunsMu.Unlock()
-	for activeRunID, cancel := range active {
-		m.cancelAgentRun(ctx, activeRunID, cancelledBy)
-		cancel()
+	m.activeRuns.mu.Unlock()
+	for _, run := range active {
+		m.cancelAgentRun(ctx, run.id, cancelledBy)
+		run.cancel()
 	}
 }
 
@@ -1334,9 +1383,8 @@ func (m *Manager) agentRunSecrets(ctx context.Context, machine *domain.DevMachin
 			redactions["KUAYLE_DOCKER_KEY"] = value
 		}
 	}
-	githubToken := ""
 	if run.PushBranch {
-		_, githubToken, err = m.repositoryToken(ctx, machine, checkoutRepositoryFullName(machine, checkout))
+		_, githubToken, err := m.repositoryToken(ctx, machine, checkoutRepositoryFullName(machine, checkout))
 		if err != nil || githubToken == "" {
 			if err == nil {
 				err = errors.New("no linked GitHub App installation")
@@ -1576,6 +1624,12 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		}
 		return m.store.UpdateServiceRuntime(runContext, service.ID, containerID, "running", "healthy", nil)
 	}, Detach: m.detach}
+	observer.FlushOutput = func(final bool) error {
+		if final {
+			return output.Finish()
+		}
+		return nil
+	}
 	if run.Execution == "machine" {
 		observer.Output = output.Write
 	}
@@ -1616,12 +1670,16 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		worktreeBefore = m.worktreeBefore(ctx, machine, run, runServices, checkout)
 	}
 	execution, executionErr := m.runtime.RunAgent(runContext, machine, run, providerRecord, checkout, secrets.Environment, observer)
+	if operation.SessionEpoch != 0 && ctx.Err() != nil {
+		stopLive()
+		return ErrWorkerDisconnected
+	}
 	if errors.Is(executionErr, ErrAgentDetached) {
 		// The container keeps running; the next manager re-adopts it.
 		stopLive()
 		return errManagerShutdown
 	}
-	if errors.Is(executionErr, errRetryMachineLaunch) {
+	if lostWorkerGrant(executionErr) || errors.Is(executionErr, ErrRetryMachineLaunch) {
 		stopLive()
 		return executionErr
 	}
@@ -1980,44 +2038,8 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	if _, err := m.store.QueueTaskResourceCleanup(ctx, now, 100); err != nil {
 		log.WithError(err).Warn("task resource cleanup queue failed")
 	}
-	timedOutRuns, err := m.store.ListTimedOutAgentRuns(ctx, 100)
-	if err != nil {
+	if err := m.reconcileTimedOutRuns(ctx); err != nil {
 		return err
-	}
-	for i := range timedOutRuns {
-		run := &timedOutRuns[i]
-		if err := m.runtime.CancelAgent(ctx, run); err != nil {
-			log.WithField("agent_run_id", run.ID).WithError(err).Warn("timed out agent cleanup failed")
-			continue
-		}
-		exitCode := -1
-		run.Status = domain.DevMachineAgentRunStatusTimeout
-		run.ExitCode = &exitCode
-		execution := &AgentExecution{ExitCode: exitCode}
-		evidence := runFailureEvidence(string(run.Status), run.MaxRuntimeSeconds, execution, agent.RunResult{}, nil, "", "", "", "")
-		applyRunFailure(run, domain.ClassifyRunFailure(evidence), false)
-		if len(run.ChangedFiles) == 0 {
-			run.ChangedFiles = json.RawMessage(`[]`)
-			run.Commits = json.RawMessage(`[]`)
-			run.TestsRun = json.RawMessage(`[]`)
-			run.RiskNotes = json.RawMessage(`[]`)
-		}
-		if err := m.store.CompleteAgentRun(ctx, run); err != nil {
-			continue
-		}
-		if err := m.cleanMachineRun(ctx, run); err != nil {
-			log.WithError(err).Warn("timed out run directory cleanup failed")
-		}
-		machine, _ := m.store.GetMachineInternal(ctx, run.MachineID)
-		if machine != nil {
-			services, _ := m.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
-			for _, service := range services {
-				if service.AgentRunID != nil && *service.AgentRunID == run.ID && service.ContainerID != nil {
-					_ = m.store.UpdateServiceRuntime(ctx, service.ID, *service.ContainerID, "stopped", "stopped", nil)
-				}
-			}
-			_ = m.createEvent(ctx, machine, &run.ID, "agent", "agent_run.timeout", map[string]any{"provider_id": run.ProviderID})
-		}
 	}
 
 	if _, err := m.store.ReconcileOrphanedCheckouts(ctx, 100); err != nil {
@@ -2077,9 +2099,55 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	return nil
 }
 
+func (m *Manager) reconcileTimedOutRuns(ctx context.Context) error {
+	timedOutRuns, err := m.store.ListTimedOutAgentRuns(ctx, 100)
+	if err != nil {
+		return err
+	}
+	for i := range timedOutRuns {
+		run := &timedOutRuns[i]
+		if err := m.runtime.CancelAgent(ctx, run); err != nil {
+			log.WithField("agent_run_id", run.ID).WithError(err).Warn("timed out agent cleanup failed")
+			continue
+		}
+		exitCode := -1
+		run.Status = domain.DevMachineAgentRunStatusTimeout
+		run.ExitCode = &exitCode
+		execution := &AgentExecution{ExitCode: exitCode}
+		evidence := runFailureEvidence(string(run.Status), run.MaxRuntimeSeconds, execution, agent.RunResult{}, nil, "", "", "", "")
+		applyRunFailure(run, domain.ClassifyRunFailure(evidence), false)
+		if len(run.ChangedFiles) == 0 {
+			run.ChangedFiles = json.RawMessage(`[]`)
+			run.Commits = json.RawMessage(`[]`)
+			run.TestsRun = json.RawMessage(`[]`)
+			run.RiskNotes = json.RawMessage(`[]`)
+		}
+		if err := m.store.CompleteAgentRun(ctx, run); err != nil {
+			continue
+		}
+		if err := m.cleanMachineRun(ctx, run); err != nil {
+			log.WithError(err).Warn("timed out run directory cleanup failed")
+		}
+		machine, _ := m.store.GetMachineInternal(ctx, run.MachineID)
+		if machine != nil {
+			services, _ := m.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
+			for _, service := range services {
+				if service.AgentRunID != nil && *service.AgentRunID == run.ID && service.ContainerID != nil {
+					_ = m.store.UpdateServiceRuntime(ctx, service.ID, *service.ContainerID, "stopped", "stopped", nil)
+				}
+			}
+			_ = m.createEvent(ctx, machine, &run.ID, "agent", "agent_run.timeout", map[string]any{"provider_id": run.ProviderID})
+		}
+	}
+	return nil
+}
+
 // One machine's Docker or database calls are bounded so a stuck daemon call
 // cannot stop sampling and recovery for every machine.
 func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachine, hostDiskFloorBreached bool, now time.Time) {
+	if machine.DesiredStatus == domain.DevMachineStatusRunning && machine.LastErrorCode != nil && (*machine.LastErrorCode == "worker_interrupted" || *machine.LastErrorCode == "worker_data_missing") {
+		return
+	}
 	services, err := m.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
 	if err != nil {
 		return
@@ -2185,6 +2253,19 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 		if inspectErr != nil {
 			log.WithField("machine_id", machine.ID).WithError(inspectErr).Warn("runtime inspection failed")
 			return
+		}
+		// Remote bridge routing is enabled separately. Health here covers the
+		// local services and volume without waiting for a gateway attachment.
+		if machine.ExecutionTargetID != nil && machine.ExecutionTargetID.String() != domain.LocalExecutionTargetID {
+			inspection.GatewayAttached = true
+			if !inspection.VolumeExists && (machine.WorkspaceVolumeName != nil || machine.StartedAt != nil) {
+				code, message := "worker_data_missing", ErrWorkerVolumeMissing.Error()
+				_, err := m.store.SetMachineStateForOperation(ctx, machine.ID, machine.Generation, false, domain.DevMachineStatusFailed, nil, nil, &code, &message)
+				if err != nil {
+					log.WithError(err).WithField("machine_id", machine.ID).Warn("could not record missing worker volume")
+				}
+				return
+			}
 		}
 		if !runtimeReady(inspection, services) {
 			if machine.Status == domain.DevMachineStatusFailed {
@@ -2460,11 +2541,26 @@ func errorCode(err error) string {
 }
 
 func (m *Manager) repositoryToken(ctx context.Context, machine *domain.DevMachine, repositoryFullName string) (githubAPI, string, error) {
+	return m.repositoryTokenFor(ctx, machine, repositoryFullName, false)
+}
+func (m *Manager) repositoryTokenFor(ctx context.Context, machine *domain.DevMachine, repositoryFullName string, fetchOnly bool) (githubAPI, string, error) {
 	client, installationID, repoName, err := m.repositoryInstallation(ctx, machine, repositoryFullName)
 	if err != nil {
 		return nil, "", err
 	}
-	token, expiresAt, err := client.GetRepositoryInstallationToken(installationID, repoName)
+	var token string
+	var expiresAt time.Time
+	if fetchOnly && machine.ExecutionTargetID != nil && machine.ExecutionTargetID.String() != domain.LocalExecutionTargetID {
+		reader, ok := client.(interface {
+			GetReadOnlyRepositoryInstallationToken(context.Context, int64, string) (string, time.Time, error)
+		})
+		if !ok {
+			return nil, "", errors.New("read-only repository token unavailable")
+		}
+		token, expiresAt, err = reader.GetReadOnlyRepositoryInstallationToken(ctx, installationID, repoName)
+	} else {
+		token, expiresAt, err = client.GetRepositoryInstallationToken(installationID, repoName)
+	}
 	if err != nil {
 		return nil, "", err
 	}

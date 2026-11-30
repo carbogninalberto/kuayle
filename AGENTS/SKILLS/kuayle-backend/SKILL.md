@@ -82,6 +82,11 @@ with that passkey. Test ceremonies with the software authenticator in
 
 For machine placement and manager queries, follow the [execution target and
 host admission contract](../../../TECHNICAL.md#execution-targets).
+For worker changes preserve the [fencing and runtime contract](../../../TECHNICAL.md#authenticated-worker-control).
+Regenerate the typed worker bindings from `BE/internal/machine` with
+`go generate worker_runtime.go` when the worker Runtime changes. Run the
+[worker Docker lifecycle test](../../../BE/internal/worker/integration_test.go)
+with a migrated PostgreSQL fixture and the same runtime images as the local lifecycle test.
 
 For task/runtime work, follow the [agent task contract](../../../BE/docs/agent-tasks.md).
 Keep the [machine-agent instructions](../../../devmachine/common/kuayle-agents.md)

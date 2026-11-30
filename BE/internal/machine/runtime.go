@@ -40,6 +40,8 @@ type AgentObserver struct {
 	Authorize    func() error
 	Started      func(containerID string) error
 	Output       AgentOutput
+	// FlushOutput commits any batched output before a worker acknowledgement.
+	FlushOutput func(final bool) error
 	// PlainOutput requests command bytes without Docker timestamps.
 	PlainOutput bool
 	// ReattachOnly follows a previously claimed exec phase without starting user code.

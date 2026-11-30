@@ -103,6 +103,16 @@ test('backend runtime and dependency changes include API, all-in-one and Go runt
   }
 });
 
+test('worker binary and its Docker lifecycle fixture exercise the runtime gate', () => {
+  for (const path of ['BE/cmd/machine-worker/main.go', 'BE/internal/worker/integration_test.go']) {
+    const plan = planForPaths([path]);
+    assert.equal(plan.backend, true);
+    assert.equal(plan.runtime, true);
+    assert.deepEqual(plan.releaseImages, []);
+    assert.deepEqual(plan.devImages, []);
+  }
+});
+
 test('room delivery sources and the Go prompt fixture select the task-room browser spec', () => {
   const fixture = 'BE/testdata/room-turn/main.go';
   for (const path of ['BE/internal/domain/task_room.go', 'BE/internal/domain/task_room_prompt.go', 'BE/internal/domain/room.go', fixture]) {

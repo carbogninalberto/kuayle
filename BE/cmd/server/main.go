@@ -568,6 +568,7 @@ func main() {
 		fav:               favH,
 		prefs:             prefsH,
 		push:              handler.NewPushHandler(pushSvc, cfg.IsSysAdmin),
+		executionTargets:  handler.NewExecutionTargetHandler(repository.NewWorkerRepository(db), cfg.IsSysAdmin),
 		instanceConfig:    handler.NewInstanceConfigHandler(instanceConfig, cfg.IsSysAdmin),
 		token:             tokenH,
 		cliLink:           cliLinkH,

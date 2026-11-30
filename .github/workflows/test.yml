@@ -209,6 +209,21 @@ jobs:
           KUAYLE_DOCKER_INTEGRATION: '1'
         run: go test ./internal/machine -run '^TestDockerRuntimeLifecycle$' -race -count=1 -v -timeout=5m
 
+      - name: Run authenticated worker Docker lifecycle
+        env:
+          KUAYLE_DOCKER_INTEGRATION: '1'
+          DATABASE_URL: postgres://kuayle:fixture@127.0.0.1:55436/kuayle?sslmode=disable
+        run: |
+          docker run -d --name worker-test-db -p 127.0.0.1:55436:5432 -e POSTGRES_USER=kuayle -e POSTGRES_PASSWORD=fixture postgres:17-alpine
+          trap 'docker rm -f worker-test-db' EXIT
+          for i in {1..30}; do
+            if docker exec worker-test-db pg_isready -h 127.0.0.1 -p 5432 -U kuayle; then break; fi
+            if (( i == 30 )); then echo "PostgreSQL did not accept TCP connections" >&2; exit 1; fi
+            sleep 1
+          done
+          go run ./cmd/server migrate up
+          go test ./internal/worker -run '^TestWorkerDockerLifecycle$' -race -count=1 -v -timeout=5m
+
   frontend-fast:
     name: Frontend types, units and audit
     needs: changes
