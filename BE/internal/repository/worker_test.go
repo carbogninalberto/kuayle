@@ -57,7 +57,7 @@ func TestWorkerIdentityAndOperationFence(t *testing.T) {
 	f.exec(t, "INSERT INTO dev_machine_workspace_policies(workspace_id,enabled,allow_sudo) VALUES($1,true,false) ON CONFLICT(workspace_id) DO UPDATE SET enabled=true,allow_sudo=false", f.workspaceID)
 	delivered := false
 	send := func(time.Time) error { delivered = true; return nil }
-	require.Error(t, workers.WithHandoff(ctx, grant, "Spawn", send))
+	require.ErrorIs(t, workers.WithHandoff(ctx, grant, "Spawn", send), ErrWorkerFence)
 	require.False(t, delivered)
 	f.exec(t, "UPDATE dev_machine_workspace_policies SET allow_sudo=true WHERE workspace_id=$1", f.workspaceID)
 	require.NoError(t, workers.WithHandoff(ctx, grant, "Spawn", send))
@@ -74,6 +74,22 @@ func TestWorkerIdentityAndOperationFence(t *testing.T) {
 	stale := grant
 	stale.Version--
 	require.Error(t, check(stale))
+	delivered = false
+	require.ErrorIs(t, workers.WithHandoff(ctx, stale, "Spawn", send), ErrWorkerFence)
+	require.False(t, delivered)
+	command := uuid.New()
+	recovery, err := workers.AcceptCommand(ctx, grant, "Spawn", command)
+	require.NoError(t, err)
+	require.False(t, recovery)
+	recovery, err = workers.AcceptCommand(ctx, grant, "Spawn", uuid.New())
+	require.NoError(t, err)
+	require.True(t, recovery)
+	require.ErrorIs(t, workers.ReleaseCommand(ctx, stale, "Spawn", command), ErrWorkerFence)
+	require.ErrorIs(t, workers.ReleaseCommand(ctx, grant, "Spawn", uuid.New()), ErrWorkerFence)
+	require.NoError(t, workers.ReleaseCommand(ctx, grant, "Spawn", command))
+	recovery, err = workers.AcceptCommand(ctx, grant, "Spawn", uuid.New())
+	require.NoError(t, err)
+	require.False(t, recovery)
 	scoped, closeStore, err := workers.OperationStore(ctx, grant)
 	require.NoError(t, err)
 	defer closeStore()

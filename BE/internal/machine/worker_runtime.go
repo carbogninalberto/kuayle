@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 )
 
 // WorkerRuntime is the entire executor authority. Only the coordinator invokes
@@ -111,11 +112,16 @@ func decodeWorkerArgs(raw []json.RawMessage, dest ...any) error {
 var ErrWorkerDisconnected = errors.New("worker disconnected during execution")
 var ErrWorkerAmbiguous = errors.New("worker command outcome requires operator resolution")
 
+func lostWorkerGrant(err error) bool {
+	return errors.Is(err, ErrWorkerDisconnected) || errors.Is(err, repository.ErrWorkerFence)
+}
+
 // ExecuteRemoteLease uses the same operation state machine as local execution.
 // The caller supplies an operation-bound store and an authenticated Runtime.
 // Host-wide reconciliation and retention stay on the local manager's loop.
 func (m *Manager) ExecuteRemoteLease(ctx context.Context, op domain.DevMachineOperation, store ManagerStore, rt Runtime, quota DiskQuotaConfig) {
 	remote := NewManager(store, rt, m.agents, m.github, m.encryptionKey, m.githubKey, *op.LeaseOwner, quota)
+	remote.activeRuns = m.activeRuns
 	remote.capacity = m.capacity
 	remote.images = m.images
 	remote.attachmentFiles = m.attachmentFiles

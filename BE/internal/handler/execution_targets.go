@@ -3,11 +3,14 @@ package handler
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kuayle/kuayle-backend/internal/middleware"
 	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/kuayle/kuayle-backend/pkg/response"
@@ -42,7 +45,11 @@ func (h *ExecutionTargetHandler) Create(c *echo.Context) error {
 	hash := sha256.Sum256([]byte(token))
 	id, err := h.store.Create(c.Request().Context(), strings.TrimSpace(in.Name), hash[:], middleware.GetUserID(c))
 	if err != nil {
-		return response.Error(c, 409, "TARGET_CREATE_FAILED", "Could not create target")
+		var conflict *pgconn.PgError
+		if errors.As(err, &conflict) && conflict.Code == "23505" {
+			return response.Error(c, http.StatusConflict, "TARGET_CREATE_FAILED", "Could not create target")
+		}
+		return response.InternalError(c)
 	}
 	return c.JSON(http.StatusCreated, map[string]any{"target_id": id, "enrollment_token": token, "expires_in": 600})
 }
@@ -65,7 +72,10 @@ func (h *ExecutionTargetHandler) Revoke(c *echo.Context) error {
 		return response.Error(c, 400, "INVALID_TARGET", "Invalid target ID")
 	}
 	if err = h.store.Revoke(c.Request().Context(), id, middleware.GetUserID(c)); err != nil {
-		return response.NotFound(c, "Execution target")
+		if errors.Is(err, sql.ErrNoRows) {
+			return response.NotFound(c, "Execution target")
+		}
+		return response.InternalError(c)
 	}
 	return c.NoContent(204)
 }

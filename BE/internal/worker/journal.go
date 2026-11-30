@@ -101,3 +101,12 @@ func (j Journal) operation(id uuid.UUID) (Journal, error) {
 	}
 	return Journal{dir}, err
 }
+
+// Remove a marker only after a confirmed failure before execution, or a
+// fresh Spawn which returned through Docker's ordinary cleanup.
+func (j Journal) forget(h commandHeader) error {
+	if err := os.Remove(filepath.Join(j.Dir, h.Grant.Operation.String()+"-"+h.Method)); err != nil {
+		return err
+	}
+	return syncDir(j.Dir)
+}

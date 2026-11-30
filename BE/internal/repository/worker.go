@@ -127,6 +127,13 @@ func (g WorkerGrant) args() []any { return []any{g.Target, g.Epoch, g.Operation,
 
 var ErrWorkerFence = errors.New("worker lease or session is no longer current")
 
+func workerFenceError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrWorkerFence
+	}
+	return err
+}
+
 func (r *WorkerRepository) WithGrant(ctx context.Context, g WorkerGrant, effect func(time.Time) error) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -135,10 +142,7 @@ func (r *WorkerRepository) WithGrant(ctx context.Context, g WorkerGrant, effect 
 	defer tx.Rollback()
 	var until time.Time
 	if err = tx.QueryRowContext(ctx, workerFenceSQL, g.args()...).Scan(&until); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrWorkerFence
-		}
-		return err
+		return workerFenceError(err)
 	}
 	if err = effect(until); err != nil {
 		return err
@@ -159,14 +163,15 @@ func (r *WorkerRepository) QueueReconcile(ctx context.Context, target uuid.UUID,
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO dev_machine_operations(machine_id,workspace_id,action,generation,idempotency_key)
+	_, err = r.db.ExecContext(ctx, `WITH queued AS (INSERT INTO dev_machine_operations(machine_id,workspace_id,action,generation,idempotency_key)
  SELECT m.id,m.workspace_id,'reconcile',m.generation,'worker-reconcile' FROM dev_machines m
  JOIN execution_target_workers w ON w.target_id=m.execution_target_id JOIN execution_targets t ON t.id=w.target_id
  WHERE `+liveSession+` AND (m.status IN ('running','spawning','stopping','tearing_down','paused','failed') OR m.desired_status<>m.status OR m.reserved_cpu_millis>0)
  AND NOT EXISTS(SELECT FROM dev_machine_operations o WHERE o.machine_id=m.id AND (o.status IN ('pending','leased') OR (o.idempotency_key='worker-reconcile' AND o.updated_at>now()-interval '30 seconds')))
  ORDER BY m.updated_at,m.id LIMIT 64
  ON CONFLICT(machine_id,idempotency_key) DO UPDATE SET status='pending',generation=excluded.generation,attempts=0,completed_at=NULL,available_at=now(),error_code=NULL,error_message=NULL
- WHERE dev_machine_operations.status IN ('completed','failed','cancelled')`, target, epoch)
+ WHERE dev_machine_operations.status IN ('completed','failed','cancelled') RETURNING id)
+ DELETE FROM worker_command_acceptances WHERE operation_id IN (SELECT id FROM queued)`, target, epoch)
 	return err
 }
 
@@ -180,7 +185,7 @@ func (r *WorkerRepository) WithHandoff(ctx context.Context, g WorkerGrant, metho
 	}
 	var op domain.DevMachineOperation
 	if err := r.db.GetContext(ctx, &op, "SELECT * FROM dev_machine_operations WHERE id=$1 AND machine_id=$2", g.Operation, g.Machine); err != nil {
-		return err
+		return workerFenceError(err)
 	}
 	repo := NewDevMachineRepository(r.db)
 	var tx *sqlx.Tx
@@ -200,7 +205,7 @@ func (r *WorkerRepository) WithHandoff(ctx context.Context, g WorkerGrant, metho
 		tx, err = r.db.BeginTxx(ctx, nil)
 	}
 	if err != nil {
-		return err
+		return workerFenceError(err)
 	}
 	defer tx.Rollback()
 	var ok bool
@@ -211,7 +216,7 @@ func (r *WorkerRepository) WithHandoff(ctx context.Context, g WorkerGrant, metho
  AND ($2 NOT IN ('Spawn','Start') OR ((NOT m.sudo_enabled OR p.allow_sudo)
  AND (p.allow_docker OR NOT EXISTS(SELECT 1 FROM dev_machine_services s WHERE s.machine_id=m.id AND s.service_type='docker'))))
  FOR SHARE OF wm,p`, g.Machine, method).Scan(&ok); err != nil {
-		return err
+		return workerFenceError(err)
 	}
 	if method == "RunAgent" {
 		if op.AgentRunID == nil {
@@ -224,12 +229,12 @@ func (r *WorkerRepository) WithHandoff(ctx context.Context, g WorkerGrant, metho
  WHERE a.id=$1 AND a.machine_id=$2 AND a.status IN ('queued','starting','running','waiting_input')
  AND requester.role<>'guest' AND provider.enabled AND ((provider.is_custom AND p.allow_custom_providers)
  OR (NOT provider.is_custom AND p.allowed_providers ? a.provider_id)) FOR SHARE OF a,provider,p,requester`, op.AgentRunID, g.Machine).Scan(&ok); err != nil {
-			return err
+			return workerFenceError(err)
 		}
 	}
 	var until time.Time
 	if err = tx.QueryRowContext(ctx, workerFenceSQL, g.args()...).Scan(&until); err != nil {
-		return err
+		return workerFenceError(err)
 	}
 	if err = effect(until); err != nil {
 		return err
@@ -256,4 +261,23 @@ func (r *DevMachineRepository) finalizingOperationState(id uuid.UUID) string {
 		return "'leased'"
 	}
 	return "'failed'"
+}
+
+// AcceptCommand commits the receipt before the worker can cross the Docker
+// boundary. A previous receipt for the same step requires recovery even when
+// the worker has lost its local journal.
+func (r *WorkerRepository) AcceptCommand(ctx context.Context, g WorkerGrant, step string, command uuid.UUID) (recovery bool, err error) {
+	err = r.db.GetContext(ctx, &recovery, `WITH authorized AS (`+workerFenceSQL+`),
+		inserted AS (INSERT INTO worker_command_acceptances(operation_id,step,command_id)
+			SELECT $3,$6,$7 FROM authorized ON CONFLICT DO NOTHING RETURNING 1)
+		SELECT NOT EXISTS (SELECT FROM inserted) FROM authorized`, append(g.args(), step, command)...)
+	return recovery, workerFenceError(err)
+}
+
+func (r *WorkerRepository) ReleaseCommand(ctx context.Context, g WorkerGrant, step string, command uuid.UUID) error {
+	var released bool
+	err := r.db.GetContext(ctx, &released, `WITH authorized AS (`+workerFenceSQL+`)
+		DELETE FROM worker_command_acceptances USING authorized
+		WHERE operation_id=$3 AND step=$6 AND command_id=$7 RETURNING true`, append(g.args(), step, command)...)
+	return workerFenceError(err)
 }

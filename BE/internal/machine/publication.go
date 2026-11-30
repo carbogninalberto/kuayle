@@ -45,7 +45,7 @@ func (m *Manager) syncBeforeTaskVisit(ctx context.Context, machine *domain.DevMa
 	if err != nil || published == "" {
 		return err
 	}
-	_, token, err := m.repositoryToken(ctx, machine, checkout.RepositoryFullName)
+	_, token, err := m.repositoryTokenFor(ctx, machine, checkout.RepositoryFullName, true)
 	if err != nil {
 		return errors.New("checkout_sync_failed: repository credential unavailable")
 	}
@@ -61,6 +61,9 @@ func (m *Manager) syncBeforeTaskVisit(ctx context.Context, machine *domain.DevMa
 		PublishedCommit: published, Token: token, AuthorName: identity.Name, AuthorEmail: identity.Email,
 		Message: "Save pending task changes before follow-up",
 	})
+	if lostWorkerGrant(err) {
+		return err
+	}
 	var blocked *checkoutSyncBlockedError
 	if errors.As(err, &blocked) {
 		// The implementing agent can resolve the saved merge in this visit.
@@ -154,6 +157,9 @@ func (m *Manager) publishAgent(ctx context.Context, machine *domain.DevMachine, 
 		IssueIdentifier: publication.IssueIdentifier, Message: title + "\n\nKuayle agent task " + run.TaskID.String(),
 	}
 	request.Lease, err = m.runtime.SyncCheckout(ctx, machine, services, checkout, request)
+	if lostWorkerGrant(err) {
+		return err
+	}
 	if err != nil {
 		var blocked *checkoutSyncBlockedError
 		if errors.As(err, &blocked) {
@@ -169,7 +175,7 @@ func (m *Manager) publishAgent(ctx context.Context, machine *domain.DevMachine, 
 		}
 	}
 	commit, err := m.runtime.PublishCheckout(ctx, machine, services, checkout, request)
-	if errors.Is(err, ErrWorkerAmbiguous) || errors.Is(err, ErrWorkerDisconnected) {
+	if errors.Is(err, ErrWorkerAmbiguous) || lostWorkerGrant(err) {
 		return err
 	}
 	remains := errors.Is(err, ErrPublishedWorkRemains)

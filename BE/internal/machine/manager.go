@@ -197,6 +197,16 @@ func (c DiskQuotaConfig) monitored() bool {
 	return monitoredDiskQuotaMode(c.Mode)
 }
 
+type activeRunRegistry struct {
+	mu sync.Mutex
+	// Each lease removes only its own registration when followers overlap.
+	byMachine map[uuid.UUID]map[*activeRun]struct{}
+}
+type activeRun struct {
+	id     uuid.UUID
+	cancel context.CancelFunc
+}
+
 type Manager struct {
 	store         ManagerStore
 	runtime       Runtime
@@ -235,8 +245,7 @@ type Manager struct {
 	detach            chan struct{}
 	detachOnce        sync.Once
 	shutdownDrain     time.Duration
-	activeRunsMu      sync.Mutex
-	activeRuns        map[uuid.UUID]map[uuid.UUID]context.CancelFunc
+	activeRuns        *activeRunRegistry
 	diskQuotaWarnMu   sync.Mutex
 	diskQuotaWarnings map[uuid.UUID]int64
 
@@ -312,7 +321,7 @@ func NewManager(store ManagerStore, runtime Runtime, agents *agent.Registry, git
 		githubKey: githubKey, owner: owner, pollInterval: time.Second, operationSlots: make(chan struct{}, 8),
 		sampleInterval: domain.DevMachineResourceSampleInterval, pruneInterval: resourceSamplePruneInterval,
 		sampleRetryDelay:  resourceSampleRetryDelay,
-		activeRuns:        make(map[uuid.UUID]map[uuid.UUID]context.CancelFunc),
+		activeRuns:        &activeRunRegistry{byMachine: make(map[uuid.UUID]map[*activeRun]struct{})},
 		diskQuotaWarnings: make(map[uuid.UUID]int64),
 		diskQuota:         diskQuota,
 		detach:            make(chan struct{}),
@@ -503,8 +512,8 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 	started := time.Now()
 	operationCtx, cancel := context.WithCancel(ctx)
 	if (operation.Action == domain.DevMachineOpRunAgent || operation.Action == domain.DevMachineOpPublishAgent || operation.Action == domain.DevMachineOpRunCheck) && operation.AgentRunID != nil {
-		m.registerActiveRun(operation.MachineID, *operation.AgentRunID, cancel)
-		defer m.unregisterActiveRun(operation.MachineID, *operation.AgentRunID)
+		unregister := m.activeRuns.register(operation.MachineID, *operation.AgentRunID, cancel)
+		defer unregister()
 	}
 	leaseErrors := make(chan error, 1)
 	renewalDone := make(chan struct{})
@@ -542,7 +551,7 @@ func (m *Manager) processLeasedOperation(ctx context.Context, operation domain.D
 	}
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer finalCancel()
-	if operation.SessionEpoch != 0 && (ctx.Err() != nil || errors.Is(err, ErrWorkerDisconnected) || errors.Is(err, repository.ErrWorkerFence)) {
+	if operation.SessionEpoch != 0 && (ctx.Err() != nil || lostWorkerGrant(err)) {
 		// The daemon may already have acted. Leave the grant to expire and inspect the same daemon on recovery.
 		return
 	}
@@ -1129,36 +1138,36 @@ func (m *Manager) spawn(ctx context.Context, machine *domain.DevMachine, service
 	})
 }
 
-func (m *Manager) registerActiveRun(machineID, runID uuid.UUID, cancel context.CancelFunc) {
-	m.activeRunsMu.Lock()
-	defer m.activeRunsMu.Unlock()
-	if m.activeRuns[machineID] == nil {
-		m.activeRuns[machineID] = make(map[uuid.UUID]context.CancelFunc)
+func (r *activeRunRegistry) register(machineID, runID uuid.UUID, cancel context.CancelFunc) func() {
+	active := &activeRun{runID, cancel}
+	r.mu.Lock()
+	if r.byMachine[machineID] == nil {
+		r.byMachine[machineID] = make(map[*activeRun]struct{})
 	}
-	m.activeRuns[machineID][runID] = cancel
-}
-
-func (m *Manager) unregisterActiveRun(machineID, runID uuid.UUID) {
-	m.activeRunsMu.Lock()
-	defer m.activeRunsMu.Unlock()
-	delete(m.activeRuns[machineID], runID)
-	if len(m.activeRuns[machineID]) == 0 {
-		delete(m.activeRuns, machineID)
+	r.byMachine[machineID][active] = struct{}{}
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.byMachine[machineID], active)
+		if len(r.byMachine[machineID]) == 0 {
+			delete(r.byMachine, machineID)
+		}
 	}
 }
 
 func (m *Manager) cancelActiveRuns(ctx context.Context, machineID uuid.UUID, runID *uuid.UUID, cancelledBy string) {
-	m.activeRunsMu.Lock()
-	active := make(map[uuid.UUID]context.CancelFunc)
-	for activeRunID, cancel := range m.activeRuns[machineID] {
-		if runID == nil || activeRunID == *runID {
-			active[activeRunID] = cancel
+	m.activeRuns.mu.Lock()
+	var active []*activeRun
+	for run := range m.activeRuns.byMachine[machineID] {
+		if runID == nil || run.id == *runID {
+			active = append(active, run)
 		}
 	}
-	m.activeRunsMu.Unlock()
-	for activeRunID, cancel := range active {
-		m.cancelAgentRun(ctx, activeRunID, cancelledBy)
-		cancel()
+	m.activeRuns.mu.Unlock()
+	for _, run := range active {
+		m.cancelAgentRun(ctx, run.id, cancelledBy)
+		run.cancel()
 	}
 }
 
@@ -1374,9 +1383,8 @@ func (m *Manager) agentRunSecrets(ctx context.Context, machine *domain.DevMachin
 			redactions["KUAYLE_DOCKER_KEY"] = value
 		}
 	}
-	githubToken := ""
 	if run.PushBranch {
-		_, githubToken, err = m.repositoryTokenFor(ctx, machine, checkoutRepositoryFullName(machine, checkout), !run.PushBranch && !run.OpenPullRequest)
+		_, githubToken, err := m.repositoryToken(ctx, machine, checkoutRepositoryFullName(machine, checkout))
 		if err != nil || githubToken == "" {
 			if err == nil {
 				err = errors.New("no linked GitHub App installation")
@@ -1662,7 +1670,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		worktreeBefore = m.worktreeBefore(ctx, machine, run, runServices, checkout)
 	}
 	execution, executionErr := m.runtime.RunAgent(runContext, machine, run, providerRecord, checkout, secrets.Environment, observer)
-	if operation.SessionEpoch != 0 && (errors.Is(executionErr, ErrWorkerDisconnected) || ctx.Err() != nil) {
+	if operation.SessionEpoch != 0 && ctx.Err() != nil {
 		stopLive()
 		return ErrWorkerDisconnected
 	}
@@ -1671,7 +1679,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		stopLive()
 		return errManagerShutdown
 	}
-	if errors.Is(executionErr, ErrRetryMachineLaunch) {
+	if lostWorkerGrant(executionErr) || errors.Is(executionErr, ErrRetryMachineLaunch) {
 		stopLive()
 		return executionErr
 	}

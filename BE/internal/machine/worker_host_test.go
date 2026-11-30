@@ -64,3 +64,26 @@ func TestWorkerRejectsForeignNetworkBeforeAdoption(t *testing.T) {
 	_, err := rt.Inspect(context.Background(), m, nil)
 	require.ErrorContains(t, err, "network ownership")
 }
+
+type publicationExecFailure struct {
+	client.APIClient
+	createErr, attachErr error
+}
+
+func (f publicationExecFailure) ExecCreate(context.Context, string, client.ExecCreateOptions) (client.ExecCreateResult, error) {
+	return client.ExecCreateResult{ID: "publication"}, f.createErr
+}
+func (f publicationExecFailure) ExecAttach(context.Context, string, client.ExecAttachOptions) (client.ExecAttachResult, error) {
+	return client.ExecAttachResult{}, f.attachErr
+}
+
+func TestWorkerPublicationFailureAtExecBoundary(t *testing.T) {
+	failure := errors.New("Docker unavailable")
+	services := []domain.DevMachineService{{ServiceType: "terminal", ContainerID: ptr("terminal")}}
+	for _, failed := range []publicationExecFailure{{createErr: failure}, {attachErr: failure}} {
+		rt := DockerRuntime{client: failed, config: DockerConfig{Worker: true}}
+		_, err := rt.PublishCheckout(t.Context(), nil, services, &domain.DevMachineCheckout{RepositoryFullName: "acme/app"}, PublishRequest{Token: "fixture"})
+		require.ErrorIs(t, err, failure)
+		require.Equal(t, failed.attachErr != nil, errors.Is(err, ErrWorkerAmbiguous))
+	}
+}

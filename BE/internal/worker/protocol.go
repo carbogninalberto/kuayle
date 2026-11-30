@@ -36,15 +36,15 @@ type Health struct {
 	Images                            map[string]string
 }
 type commandHeader struct {
-	Recovery    bool
-	ID          uuid.UUID
-	Grant       repository.WorkerGrant
-	Method      string
-	Generation  int64
-	Action      string
-	Expires     time.Time
-	RunDeadline time.Time
-	Observe     *observerOptions
+	Recovery   bool `json:"-"` // Set locally from the committed acceptance acknowledgement.
+	ID         uuid.UUID
+	Grant      repository.WorkerGrant
+	Method     string
+	Generation int64
+	Action     string
+	LeaseTTL   time.Duration
+	RunTTL     time.Duration
+	Observe    *observerOptions
 }
 type observerOptions struct{ Authorize, Started, Output, Checkout, Inbox, Plain, Reattach bool }
 type frame struct {
@@ -64,8 +64,19 @@ type frame struct {
 	Code       string            `json:",omitempty"`
 	Images     []string          `json:",omitempty"`
 	Health     *Health           `json:",omitempty"`
-	Deadline   time.Time         `json:",omitzero"`
+	LeaseTTL   time.Duration     `json:",omitempty"`
+	Recovery   bool              `json:",omitempty"`
+	RetrySafe  bool              `json:",omitempty"`
 }
+
+func requiresAcceptance(method string) bool {
+	switch method {
+	case "Spawn", "RunAgent", "RunCommand", "PublishCheckout":
+		return true
+	}
+	return false
+}
+
 type observationSequence uint64
 
 func (s *observationSequence) apply(n uint64, f func() error) error {
@@ -111,8 +122,7 @@ type pendingCall struct {
 type session struct {
 	link
 	ctx      context.Context
-	handoff  func(context.Context, repository.WorkerGrant, string, func(time.Time) error) error
-	check    grantCheck
+	store    *repository.WorkerRepository
 	identity identity
 	mu       sync.Mutex
 	calls    map[uuid.UUID]*pendingCall
@@ -127,7 +137,7 @@ func (s *session) active() map[uuid.UUID]*pendingCall {
 	}
 	return copy
 }
-func (s *session) remote(grant repository.WorkerGrant, action string, generation int64, recovery bool) *machine.RemoteRuntime {
+func (s *session) remote(grant repository.WorkerGrant, action string, generation int64) *machine.RemoteRuntime {
 	return &machine.RemoteRuntime{Call: func(ctx context.Context, method string, args, results []any, obs *machine.AgentObserver) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -149,10 +159,18 @@ func (s *session) remote(grant repository.WorkerGrant, action string, generation
 		if len(raw) > maxFrame/2 {
 			return errors.New("runtime command exceeds frame size")
 		}
-		header := commandHeader{ID: uuid.New(), Grant: grant, Method: method, Action: action, Generation: generation, Recovery: recovery}
+		header := commandHeader{ID: uuid.New(), Grant: grant, Method: method, Action: action, Generation: generation}
+		step := method
 		if method == "RunAgent" {
-			if deadline, ok := ctx.Deadline(); ok {
-				header.RunDeadline = deadline.UTC()
+			if len(args) < 2 {
+				return errors.New("missing worker run")
+			}
+			run, ok := args[1].(*domain.DevMachineAgentRun)
+			if !ok || run == nil {
+				return errors.New("missing worker run")
+			}
+			if run.ContainerSuffix != "" {
+				step += "/closing"
 			}
 		}
 		if obs != nil {
@@ -163,8 +181,17 @@ func (s *session) remote(grant repository.WorkerGrant, action string, generation
 		s.calls[header.ID] = call
 		s.mu.Unlock()
 		defer func() { s.mu.Lock(); delete(s.calls, header.ID); s.mu.Unlock() }()
-		err = s.handoff(ctx, grant, method, func(until time.Time) error {
-			header.Expires = until.UTC()
+		err = s.store.WithHandoff(ctx, grant, method, func(until time.Time) error {
+			header.LeaseTTL = time.Until(until)
+			if header.LeaseTTL <= 0 {
+				return repository.ErrWorkerFence
+			}
+			if deadline, ok := ctx.Deadline(); method == "RunAgent" && ok {
+				header.RunTTL = time.Until(deadline)
+				if header.RunTTL <= 0 {
+					return context.DeadlineExceeded
+				}
+			}
 			if !time.Now().Before(s.identity.expires) {
 				return errIdentity
 			}
@@ -179,9 +206,11 @@ func (s *session) remote(grant repository.WorkerGrant, action string, generation
 		}
 		defer s.write(s.ctx, frame{Type: "cancel", ID: header.ID})
 		var sequence observationSequence
+		accepted := false
 		authorized := false
 		started := false
 		outputEnded := false
+		var observationErr error
 		for {
 			select {
 			case <-ctx.Done():
@@ -189,13 +218,44 @@ func (s *session) remote(grant repository.WorkerGrant, action string, generation
 			case <-s.ctx.Done():
 				return machine.ErrWorkerDisconnected
 			case msg := <-call.messages:
-				if err := s.check(ctx, grant, func(time.Time) error { return nil }); err != nil {
+				if msg.Type == "accept" {
+					if accepted || !requiresAcceptance(method) {
+						return errors.New("unexpected worker acceptance")
+					}
+					recovery, err := s.store.AcceptCommand(ctx, grant, step, header.ID)
+					if err != nil {
+						return err
+					}
+					if err := s.write(ctx, frame{Type: "accepted", ID: header.ID, Recovery: recovery}); err != nil {
+						return err
+					}
+					accepted = true
+					continue
+				}
+				if requiresAcceptance(method) && !accepted {
+					return errors.New("worker command was not accepted")
+				}
+				if err := s.store.WithGrant(ctx, grant, func(time.Time) error { return nil }); err != nil {
 					return err
 				}
 				switch msg.Type {
 				case "result":
 					if msg.Code != "" {
+						if msg.RetrySafe {
+							if !accepted {
+								return errors.New("unexpected retry receipt")
+							}
+							if err := s.store.ReleaseCommand(ctx, grant, step, header.ID); err != nil {
+								return err
+							}
+						}
+						if observationErr != nil && msg.RetrySafe {
+							return observationErr
+						}
 						return executionError(msg.Code)
+					}
+					if observationErr != nil {
+						return observationErr
 					}
 					if method == "RunAgent" && obs != nil && ((obs.Started != nil && !started) || (obs.Output != nil && !outputEnded)) {
 						return errors.New("incomplete agent observations")
@@ -216,6 +276,9 @@ func (s *session) remote(grant repository.WorkerGrant, action string, generation
 					}
 					return nil
 				case "observation":
+					if observationErr != nil {
+						return observationErr
+					}
 					err := sequence.apply(msg.Sequence, func() error {
 						if msg.Event == "started" && obs != nil && obs.Authorize != nil && !authorized {
 							return errors.New("worker start without authorization")
@@ -248,7 +311,12 @@ func (s *session) remote(grant repository.WorkerGrant, action string, generation
 						return writeErr
 					}
 					if err != nil {
-						return err
+						// A denied preflight can still return a safe-to-retry receipt.
+						// Keep this call open until Docker reports its boundary.
+						if method != "RunCommand" {
+							return err
+						}
+						observationErr = err
 					}
 				default:
 					return errors.New("invalid runtime response")

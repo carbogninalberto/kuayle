@@ -2410,13 +2410,21 @@ func (r *DockerRuntime) execWithInput(ctx context.Context, containerID string, c
 }
 
 func (r *DockerRuntime) execInputOutput(ctx context.Context, containerID string, command []string, input string) (string, error) {
-	created, err := r.client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
-		Cmd: command, User: "1000:1000", AttachStdin: true, AttachStdout: true, AttachStderr: true,
-	})
+	created, err := r.createInputExec(ctx, containerID, command)
 	if err != nil {
 		return "", err
 	}
-	attached, err := r.client.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
+	return r.runInputExec(ctx, created.ID, input)
+}
+
+func (r *DockerRuntime) createInputExec(ctx context.Context, containerID string, command []string) (client.ExecCreateResult, error) {
+	return r.client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
+		Cmd: command, User: "1000:1000", AttachStdin: true, AttachStdout: true, AttachStderr: true,
+	})
+}
+
+func (r *DockerRuntime) runInputExec(ctx context.Context, id, input string) (string, error) {
+	attached, err := r.client.ExecAttach(ctx, id, client.ExecAttachOptions{})
 	if err != nil {
 		return "", err
 	}
@@ -2432,7 +2440,7 @@ func (r *DockerRuntime) execInputOutput(ctx context.Context, containerID string,
 	if _, err := stdcopy.StdCopy(&stdout, &stderr, attached.Reader); err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
-	inspection, err := r.client.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+	inspection, err := r.client.ExecInspect(ctx, id, client.ExecInspectOptions{})
 	if err != nil {
 		return "", err
 	}

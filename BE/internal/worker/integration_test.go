@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -148,7 +149,12 @@ func TestWorkerDockerLifecycle(t *testing.T) {
 	runOp := func(action string, run *uuid.UUID) {
 		t.Helper()
 		id := uuid.New()
-		exec(`INSERT INTO dev_machine_operations(id,machine_id,workspace_id,action,generation,idempotency_key,agent_run_id,max_attempts) VALUES($1,$2,$3,$4,1,$5,$6,1)`, id, machineID, ws, action, id.String(), run)
+		// Model an earlier failed attempt that never handed Spawn to the worker.
+		priorAttempts, maxAttempts := 0, 1
+		if action == "spawn" {
+			priorAttempts, maxAttempts = 1, 4
+		}
+		exec(`INSERT INTO dev_machine_operations(id,machine_id,workspace_id,action,generation,idempotency_key,agent_run_id,max_attempts,attempts) VALUES($1,$2,$3,$4,1,$5,$6,$7,$8)`, id, machineID, ws, action, id.String(), run, maxAttempts, priorAttempts)
 		if action == "run_agent" {
 			// Cut the link only after the start and first record are durable.
 			require.Eventually(t, func() bool {
@@ -162,6 +168,15 @@ func TestWorkerDockerLifecycle(t *testing.T) {
 			conn, done = connect()
 		}
 		if action == "spawn" {
+			// The next attempt reached the worker but returned an ordinary error.
+			// Once it is pending, the coordinator must have released its acceptance.
+			require.Eventually(t, func() bool {
+				var pending bool
+				err := db.Get(&pending, `SELECT status='pending' AND attempts=2 AND NOT EXISTS (
+					SELECT FROM worker_command_acceptances WHERE operation_id=$1) FROM dev_machine_operations WHERE id=$1`, id)
+				return err == nil && pending
+			}, 20*time.Second, 100*time.Millisecond)
+			exec("UPDATE dev_machine_operations SET available_at=now() WHERE id=$1", id)
 			var first map[string]string
 			select {
 			case first = <-lost.executed:
@@ -178,7 +193,7 @@ func TestWorkerDockerLifecycle(t *testing.T) {
 			require.Eventually(t, func() bool {
 				var attempts int
 				db.Get(&attempts, "SELECT attempts FROM dev_machine_operations WHERE id=$1", id)
-				return attempts == 2
+				return attempts == priorAttempts+3
 			}, 10*time.Second, 50*time.Millisecond)
 			defer func() {
 				var terminal string
@@ -215,6 +230,23 @@ func TestWorkerDockerLifecycle(t *testing.T) {
 		require.NoError(t, db.Get(&chunks, "SELECT count(*) FROM dev_machine_log_chunks WHERE agent_run_id=$1 AND content LIKE '%operation-private-value%'", id))
 		require.Zero(t, chunks)
 	}
+	// Cancel a manual run through a second real, independently fenced lease.
+	manual := uuid.New()
+	exec(`INSERT INTO dev_machine_agent_runs(id,workspace_id,machine_id,requested_by_user_id,provider_id,mode,execution,prompt,command_argv,max_runtime_seconds,status,encrypted_output_secrets)
+		VALUES($1,$2,$3,$4,'opencode','autonomous','container','fixture','["sh","-c","echo waiting-for-cancel; sleep 60"]',90,'queued',$5)`, manual, ws, machineID, user, snapshot)
+	exec(`INSERT INTO dev_machine_operations(machine_id,workspace_id,action,generation,idempotency_key,agent_run_id)
+		VALUES($1,$2,'run_agent',1,$3,$4)`, machineID, ws, manual.String(), manual)
+	require.Eventually(t, func() bool {
+		var running bool
+		err := db.Get(&running, "SELECT EXISTS (SELECT FROM dev_machine_log_chunks WHERE agent_run_id=$1 AND content LIKE '%waiting-for-cancel%')", manual)
+		return err == nil && running
+	}, 30*time.Second, 100*time.Millisecond)
+	runOp("cancel_agent", &manual)
+	var cancelled bool
+	require.NoError(t, db.Get(&cancelled, "SELECT status='cancelled' AND failure_rule='cancelled_by_person' FROM dev_machine_agent_runs WHERE id=$1", manual))
+	require.True(t, cancelled)
+	exec("UPDATE dev_machine_operations SET lease_expires_at=now() WHERE agent_run_id=$1 AND action='run_agent' AND status='leased'", manual)
+
 	exec("UPDATE dev_machines SET desired_status='stopped' WHERE id=$1", machineID)
 	runOp("stop", nil)
 	exec("UPDATE dev_machines SET desired_status='destroyed' WHERE id=$1", machineID)
@@ -224,14 +256,20 @@ func TestWorkerDockerLifecycle(t *testing.T) {
 	require.Equal(t, "destroyed", status)
 }
 
-// Hold the first completed Docker spawn before its result leaves the daemon.
+// Return one ordinary error, then lose the first successful Docker response.
 type partitionSpawn struct {
 	machine.WorkerRuntime
-	once     sync.Once
-	executed chan map[string]string
+	once      sync.Once
+	failFirst sync.Once
+	executed  chan map[string]string
 }
 
 func (p *partitionSpawn) Spawn(ctx context.Context, m *domain.DevMachine, services []domain.DevMachineService, secrets map[string]map[string]string) (string, string, map[string]string, error) {
+	fail := false
+	p.failFirst.Do(func() { fail = true })
+	if fail {
+		return "", "", nil, errors.New("temporary image pull failure")
+	}
 	net, volume, ids, err := p.WorkerRuntime.Spawn(ctx, m, services, secrets)
 	if err == nil {
 		p.once.Do(func() { p.executed <- ids; <-ctx.Done() })

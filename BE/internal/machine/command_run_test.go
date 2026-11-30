@@ -205,6 +205,7 @@ func TestCommandRunHidesInfrastructureErrors(t *testing.T) {
 // every container it is asked to create, by name.
 type commandDockerFake struct {
 	api     string
+	failAt  string
 	shared  bool
 	secret  string
 	created map[string]commandCreateInput
@@ -220,6 +221,10 @@ func (f *commandDockerFake) run(t *testing.T, machine *domain.DevMachine, run *d
 	t.Helper()
 	f.created = map[string]commandCreateInput{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.failAt != "" && strings.HasSuffix(r.URL.Path, f.failAt) {
+			http.Error(w, "Docker unavailable", http.StatusInternalServerError)
+			return
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/_ping"):
 			w.Header().Set("Api-Version", f.api)
@@ -250,7 +255,7 @@ func (f *commandDockerFake) run(t *testing.T, machine *domain.DevMachine, run *d
 	docker, err := client.New(client.WithHost(server.URL), client.WithAPIVersion("1.44"))
 	require.NoError(t, err)
 	defer docker.Close()
-	runtime := &DockerRuntime{client: docker}
+	runtime := &DockerRuntime{client: docker, config: DockerConfig{Worker: f.failAt != ""}}
 	if f.shared {
 		runtime.slices = &machineSlicesFake{}
 		runtime.machineScopes = map[uuid.UUID]bool{machine.ID: true}
@@ -540,4 +545,16 @@ func TestReconcileDeletesExpiredTemporaryMachines(t *testing.T) {
 	require.Equal(t, 1, store.permanentDeleteRequests)
 	require.Equal(t, []domain.DevMachineOperationAction{domain.DevMachineOpTeardown}, store.actions)
 	require.Equal(t, []domain.DevMachineStatus{domain.DevMachineStatusDestroyed}, store.desired)
+}
+
+func TestWorkerCommandFailureAtContainerBoundary(t *testing.T) {
+	run := &domain.CommandRun{ID: uuid.New(), TimeoutSeconds: 60, Command: "pwd", WorkingDirectory: "/workspace"}
+	for _, endpoint := range []string{"/containers/create", "/start"} {
+		t.Run(endpoint, func(t *testing.T) {
+			docker := commandDockerFake{api: "1.52", failAt: endpoint}
+			err := docker.run(t, commandFixtureMachine(), run)
+			require.Error(t, err)
+			require.Equal(t, endpoint == "/start", errors.Is(err, ErrWorkerAmbiguous), "%v", err)
+		})
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/agent"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	cryptoutil "github.com/kuayle/kuayle-backend/pkg/crypto"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
@@ -523,4 +524,64 @@ func TestCancellationDuringOrphanCleanupWinsCompletion(t *testing.T) {
 	require.Nil(t, store.completedRun)
 	require.Zero(t, manager.agentRunsCompleted.Load())
 	require.Empty(t, store.events)
+}
+
+func TestRemoteCancelLeaseStopsActiveRun(t *testing.T) {
+	for _, tc := range []struct {
+		action domain.DevMachineOperationAction
+		rule   string
+	}{
+		{domain.DevMachineOpCancelAgent, "cancelled_by_person"},
+		{domain.DevMachineOpTeardown, "cancelled_by_platform"},
+	} {
+		t.Run(string(tc.action), func(t *testing.T) {
+			store, rt, manager, runID := restartRunFixture(t)
+			op := restartOperation(store, runID)
+			op.LeaseOwner = ptr("worker")
+			op.SessionEpoch = 1
+			started, stopped, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			rt.onRunAgent = func(ctx context.Context, _ *AgentObserver) (*AgentExecution, error) {
+				close(started)
+				<-ctx.Done()
+				close(stopped)
+				<-release
+				return nil, ErrAgentDetached
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				manager.ExecuteRemoteLease(ctx, *op, store, rt, DiskQuotaConfig{})
+			}()
+			defer func() { cancel(); close(release); <-done }()
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("remote run did not start")
+			}
+			cancelOp := *op
+			cancelOp.ID, cancelOp.Action = uuid.New(), tc.action
+			if tc.action == domain.DevMachineOpTeardown {
+				cancelOp.AgentRunID = nil
+			}
+			manager.ExecuteRemoteLease(ctx, cancelOp, store, rt, DiskQuotaConfig{})
+			require.NotNil(t, store.completedRun)
+			require.Equal(t, domain.DevMachineAgentRunStatusCancelled, store.completedRun.Status)
+			require.Equal(t, tc.rule, *store.completedRun.FailureRule)
+			select {
+			case <-stopped:
+			case <-time.After(time.Second):
+				t.Fatal("cancel lease did not cancel the run context")
+			}
+		})
+	}
+}
+
+func TestRemoteAgentHandoffFenceLeavesRunActive(t *testing.T) {
+	store, rt, manager, id := restartRunFixture(t)
+	rt.onRunAgent = func(context.Context, *AgentObserver) (*AgentExecution, error) { return nil, repository.ErrWorkerFence }
+	op := restartOperation(store, id)
+	op.SessionEpoch = 1
+	require.ErrorIs(t, manager.runAgent(t.Context(), store.machine, op), repository.ErrWorkerFence)
+	require.Nil(t, store.completedRun)
 }

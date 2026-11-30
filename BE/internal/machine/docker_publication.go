@@ -354,7 +354,7 @@ fi
 // changes against the base, because it holds work an earlier iteration published
 // that the agent has since removed: nothing is pushed then either, so that work
 // stays on the branch and in its pull request.
-func (r *DockerRuntime) PublishCheckout(ctx context.Context, _ *domain.DevMachine, services []domain.DevMachineService, checkout *domain.DevMachineCheckout, request PublishRequest) (string, error) {
+func (r *DockerRuntime) PublishCheckout(ctx context.Context, _ *domain.DevMachine, services []domain.DevMachineService, checkout *domain.DevMachineCheckout, request PublishRequest) (published string, err error) {
 	developerContainer := developerContainerID(services)
 	if developerContainer == "" {
 		return "", fmt.Errorf("developer container is unavailable")
@@ -371,8 +371,20 @@ func (r *DockerRuntime) PublishCheckout(ctx context.Context, _ *domain.DevMachin
 	if request.Lease != "" && !publishCommitPattern.MatchString(request.Lease) {
 		return "", fmt.Errorf("invalid publication lease")
 	}
-	output, err := r.execInputOutput(ctx, developerContainer, []string{"sh", "-c", publishCommitScript, "kuayle-publish-commit",
-		checkout.WorkspacePath, checkout.WorkingBranch, checkout.BaseBranch, request.AuthorName, request.AuthorEmail, request.PublishedCommit}, request.Message)
+	created, err := r.createInputExec(ctx, developerContainer, []string{"sh", "-c", publishCommitScript, "kuayle-publish-commit",
+		checkout.WorkspacePath, checkout.WorkingBranch, checkout.BaseBranch, request.AuthorName, request.AuthorEmail, request.PublishedCommit})
+	if err != nil {
+		return "", err
+	}
+	// From this point the worker may already have changed the checkout.
+	if r.config.Worker {
+		defer func() {
+			if err != nil && !errors.Is(err, ErrPublishedWorkRemains) {
+				err = errors.Join(ErrWorkerAmbiguous, err)
+			}
+		}()
+	}
+	output, err := r.runInputExec(ctx, created.ID, request.Message)
 	if err != nil {
 		return "", err
 	}

@@ -122,7 +122,8 @@ capabilities and observed image IDs or digests. The server measures heartbeat ag
 and considers a session offline after 45 seconds. A worker advertises availability
 by pulling. The coordinator can run four operations per connection and multiplex
 nested runtime calls and observations by command UUID. Leases last two minutes
-and the coordinator renews them every 30 seconds.
+and the coordinator renews them every 30 seconds. Commands and renewals carry
+the remaining lease duration. The worker starts its timers when it receives the frame.
 
 PostgreSQL binds the target, epoch, machine and monotonic lease version. Replacing
 a session, revoking a key or changing machine generation fences new effects.
@@ -134,7 +135,7 @@ service containers carry a target ownership label.
 
 The coordinator seals each command to the enrolled P-256 public key with HPKE.
 The authenticated context includes the command UUID, operation, lease, target,
-epoch, action, generation, method and expiry. For a run, the coordinator selects
+epoch, action, generation, method and time limits. For a run, the coordinator selects
 the decrypted environment from its saved snapshot and keeps the redaction set
 centrally. The worker calls back for checkout or inbox preparation, authorization,
 start acknowledgement and sequenced output. The manager persists complete
@@ -142,7 +143,11 @@ redacted records through its existing observer. Repeated observations on a call
 are acknowledged once. Agent log replay across calls uses the existing durable
 run, source and sequence keys.
 
-The worker records command acceptance before invoking Docker. On a lost spawn
+Before a spawn, agent phase, approved command or publication can invoke Docker,
+the worker requests an acknowledgement. PostgreSQL commits the acceptance for
+that operation and step under its lease fence. A prior acceptance triggers
+recovery. A confirmed pre-execution failure or ordinary failure of a fresh spawn
+releases the corresponding worker marker and coordinator record. On a lost spawn
 response it verifies the original volume before adopting the same resources.
 Losing the connection stops new handoffs. An executor continues supervising an
 acknowledged agent until it exits, its runtime deadline, or the last lease

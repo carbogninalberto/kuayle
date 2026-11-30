@@ -1,7 +1,6 @@
 package worker
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/kuayle/kuayle-backend/internal/repository"
 )
 
 const protocol = "kuayle.worker.v1"
@@ -168,5 +166,3 @@ func openCommand(key *ecdsa.PrivateKey, header commandHeader, data []byte) ([]by
 	}
 	return hpke.Open(k, hpke.HKDFSHA256(), hpke.AES256GCM(), info, data)
 }
-
-type grantCheck func(context.Context, repository.WorkerGrant, func(time.Time) error) error

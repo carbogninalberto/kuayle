@@ -67,7 +67,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, stop := context.WithDeadline(r.Context(), id.expires)
-	link := &session{link: link{conn, id.target, epoch}, identity: id, ctx: ctx, handoff: s.store.WithHandoff, check: s.store.WithGrant, calls: map[uuid.UUID]*pendingCall{}}
+	link := &session{link: link{conn, id.target, epoch}, identity: id, ctx: ctx, store: s.store, calls: map[uuid.UUID]*pendingCall{}}
 	old := s.sessions[id.target]
 	s.sessions[id.target] = link
 	s.mu.Unlock()
@@ -131,7 +131,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			}
 			for cmd, c := range link.active() {
 				err := s.store.WithGrant(ctx, c.grant, func(until time.Time) error {
-					return link.write(ctx, frame{Type: "extend", ID: cmd, Deadline: until.UTC()})
+					return link.write(ctx, frame{Type: "extend", ID: cmd, LeaseTTL: time.Until(until)})
 				})
 				if err != nil {
 					link.write(ctx, frame{Type: "cancel", ID: cmd})
@@ -158,13 +158,13 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 					defer closeStore()
-					s.manager.ExecuteRemoteLease(ctx, op, store, link.remote(grant, string(op.Action), op.Generation, op.Attempts > 1), quota)
+					s.manager.ExecuteRemoteLease(ctx, op, store, link.remote(grant, string(op.Action), op.Generation), quota)
 					if s.store.Settled(ctx, grant) {
 						link.write(ctx, frame{Type: "settled", ID: op.ID})
 					}
 				}(op)
 			}
-		case "observation", "result":
+		case "accept", "observation", "result":
 			link.mu.Lock()
 			call := link.calls[msg.ID]
 			link.mu.Unlock()

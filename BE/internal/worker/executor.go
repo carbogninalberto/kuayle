@@ -21,6 +21,12 @@ import (
 
 var ErrAmbiguous = machine.ErrWorkerAmbiguous
 
+// A safe failure has removed the local marker. The coordinator can now
+// release the matching acceptance while returning the original runtime error.
+type retrySafeError struct{ error }
+
+func (e *retrySafeError) Unwrap() error { return e.error }
+
 type Journal struct{ Dir string }
 
 // Record the irreversible boundary before dispatch, including an fsync on the
@@ -150,6 +156,7 @@ func (e *Executor) serve(process context.Context, conn *websocket.Conn) error {
 	for {
 		read, stop := context.WithDeadline(ctx, last.Add(offlineAfter))
 		msg, err := l.read(read)
+		received := time.Now()
 		stop()
 		if err != nil {
 			return err
@@ -168,7 +175,7 @@ func (e *Executor) serve(process context.Context, conn *websocket.Conn) error {
 		}
 		if msg.Type == "command" {
 			h := msg.Command
-			if h == nil || h.ID == uuid.Nil || h.Grant.Target != e.Target || h.Grant.Epoch != l.epoch || h.Grant.Operation == uuid.Nil || h.Grant.Machine == uuid.Nil || h.Grant.Version < 1 || time.Until(h.Expires) <= 0 {
+			if h == nil || h.ID == uuid.Nil || h.Grant.Target != e.Target || h.Grant.Epoch != l.epoch || h.Grant.Operation == uuid.Nil || h.Grant.Machine == uuid.Nil || h.Grant.Version < 1 || h.LeaseTTL <= 0 || h.RunTTL < 0 {
 				return repository.ErrWorkerFence
 			}
 			if e.CheckRoot != nil {
@@ -192,12 +199,12 @@ func (e *Executor) serve(process context.Context, conn *websocket.Conn) error {
 			}
 			var work context.Context
 			var stopWork context.CancelFunc
-			if h.RunDeadline.IsZero() {
+			if h.RunTTL == 0 {
 				work, stopWork = context.WithCancel(parent)
 			} else {
-				work, stopWork = context.WithDeadline(parent, h.RunDeadline)
+				work, stopWork = context.WithDeadline(parent, received.Add(h.RunTTL))
 			}
-			c := &runningCommand{h.Grant, stopWork, time.AfterFunc(time.Until(h.Expires), stopWork), make(chan frame, 1)}
+			c := &runningCommand{h.Grant, stopWork, time.AfterFunc(time.Until(received.Add(h.LeaseTTL)), stopWork), make(chan frame, 1)}
 			mu.Lock()
 			if active[h.ID] != nil || len(active) >= 32 {
 				mu.Unlock()
@@ -231,11 +238,35 @@ func (e *Executor) serve(process context.Context, conn *websocket.Conn) error {
 				defer tasks.Done()
 				defer stopWork()
 				defer func() { mu.Lock(); delete(active, h.ID); c.timer.Stop(); mu.Unlock() }()
+				if requiresAcceptance(h.Method) {
+					if err := l.write(ctx, frame{Type: "accept", ID: h.ID}); err != nil {
+						cancel()
+						return
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-work.Done():
+						// Only this command timed out or was cancelled. Other leases
+						// on the session can continue.
+						if err := l.write(ctx, frame{Type: "result", ID: h.ID, Code: errorCode(work.Err())}); err != nil {
+							cancel()
+						}
+						return
+					case ack := <-c.ack:
+						if ack.Type != "accepted" {
+							cancel()
+							return
+						}
+						h.Recovery = ack.Recovery
+					}
+				}
 				result, err := operation.execute(work, ctx, l, *h, body, c.ack)
 				if journalErr := operation.Journal.finish(*h, err == nil); journalErr != nil {
 					err = journalErr
 				}
-				if err := l.write(ctx, frame{Type: "result", ID: h.ID, Result: result, Code: errorCode(err)}); err != nil {
+				_, retrySafe := errors.AsType[*retrySafeError](err)
+				if err := l.write(ctx, frame{Type: "result", ID: h.ID, Result: result, Code: errorCode(err), RetrySafe: retrySafe}); err != nil {
 					cancel()
 				}
 			}()
@@ -245,7 +276,7 @@ func (e *Executor) serve(process context.Context, conn *websocket.Conn) error {
 		c := active[msg.ID]
 		if c != nil {
 			switch msg.Type {
-			case "ack":
+			case "accepted", "ack":
 				select {
 				case c.ack <- msg:
 				default:
@@ -253,7 +284,7 @@ func (e *Executor) serve(process context.Context, conn *websocket.Conn) error {
 					return errors.New("duplicate pending acknowledgement")
 				}
 			case "extend":
-				c.timer.Reset(time.Until(msg.Deadline))
+				c.timer.Reset(time.Until(received.Add(msg.LeaseTTL)))
 			case "cancel":
 				c.cancel()
 			default:
@@ -272,7 +303,8 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 	if err := errors.Join(ctx.Err(), sessionCtx.Err()); err != nil {
 		return nil, err
 	}
-	if h.Method == "RunCommand" || h.Method == "PublishCheckout" {
+	replayable := h.Method == "RunCommand" || h.Method == "PublishCheckout"
+	if replayable {
 		if h.Recovery {
 			return e.Journal.replay(h)
 		}
@@ -282,6 +314,7 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 			return nil, err
 		}
 	}
+	freshSpawn := false
 	if h.Method == "Spawn" || h.Method == "Start" {
 		var m domain.DevMachine
 		if len(args) < 1 || json.Unmarshal(args[0], &m) != nil || m.ID != h.Grant.Machine || m.ExecutionTargetID == nil || *m.ExecutionTargetID != h.Grant.Target {
@@ -292,7 +325,8 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 			if err != nil && !errors.Is(err, ErrAmbiguous) {
 				return nil, err
 			}
-			if h.Recovery || errors.Is(err, ErrAmbiguous) {
+			freshSpawn = !h.Recovery && err == nil
+			if !freshSpawn {
 				// A prior spawn may have provisioned real storage before losing its response.
 				// Adopt only a verified volume on the same daemon, never an empty replacement.
 				var services []domain.DevMachineService
@@ -310,11 +344,11 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 		}
 	}
 	var finishOutput func() error
+	started := false
 	var observer *machine.AgentObserver
 	if o := h.Observe; o != nil {
 		var seq uint64
 		var mu sync.Mutex
-		started := false
 		send := func(kind, stream string, data, stderr []byte) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -340,7 +374,7 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 			case <-ctx.Done():
 				return ctx.Err()
 			case a := <-acks:
-				if a.Sequence != seq || a.Code != "" {
+				if a.Type != "ack" || a.Sequence != seq || a.Code != "" {
 					return errors.New("observer denied")
 				}
 				if kind == "started" {
@@ -405,8 +439,14 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 	}
 	values, err := machine.ExecuteWorkerCommand(ctx, e.Runtime, h.Method, args, observer)
 	if err != nil {
-		if (h.Method == "RunCommand" || h.Method == "PublishCheckout") && !errors.Is(err, machine.ErrPublishedWorkRemains) {
+		if started && h.Method == "RunCommand" {
 			return nil, ErrAmbiguous
+		}
+		if (replayable || (freshSpawn && ctx.Err() == nil)) && !errors.Is(err, ErrAmbiguous) && !errors.Is(err, machine.ErrPublishedWorkRemains) {
+			if clearErr := e.Journal.forget(h); clearErr != nil {
+				return nil, clearErr
+			}
+			return nil, &retrySafeError{err}
 		}
 		return nil, err
 	}
@@ -423,7 +463,7 @@ func (e *Executor) execute(ctx, sessionCtx context.Context, l *link, h commandHe
 		}
 		result = append(result, raw)
 	}
-	if h.Method == "PublishCheckout" || h.Method == "RunCommand" {
+	if replayable {
 		if err := e.Journal.outcome(h, result); err != nil {
 			return nil, err
 		}
