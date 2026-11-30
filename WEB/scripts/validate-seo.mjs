@@ -22,6 +22,7 @@ const ROUTES = [
 	'/features/teams-and-access-control',
 	'/features/analytics-insights',
 	'/features/dev-machines',
+	'/features/developer-platform',
 	'/self-hosting',
 	'/self-hosting/docker-compose',
 	'/self-hosting/requirements',

@@ -63,7 +63,7 @@ run component additions from this package and preserve the site's custom theme.
 ```
 /                                              Homepage
 /features                                      Features hub
-/features/[slug]                               Feature detail (10 pages)
+/features/[slug]                               Feature detail (11 pages)
 /self-hosting                                  Self-hosting hub
 /self-hosting/[slug]                           Self-hosting guide (8 pages)
 /compare                                       Full comparison matrix (28 tools)
