@@ -83,7 +83,7 @@ func (f *notebookStoreFake) RecordClosingSeconds(_ context.Context, _ uuid.UUID,
 	return nil
 }
 
-func (f *notebookStoreFake) MarkClosingAsked(context.Context, uuid.UUID) (bool, error) {
+func (f *notebookStoreFake) MarkClosingAsked(context.Context, uuid.UUID, string) (bool, error) {
 	if f.alreadyAsked {
 		return false, nil
 	}
@@ -127,12 +127,13 @@ func (f *notebookStoreFake) RecordAgentOutbox(_ context.Context, _ uuid.UUID, fi
 // attempt and plays an outbox.
 type notebookRuntimeFake struct {
 	*runtimeFake
-	runs       []domain.DevMachineAgentRun
-	onRun      func(call int)
-	outbox     []domain.AgentOutboxFile
-	takeErr    error
-	prepareErr error
-	acked      []domain.AgentOutboxFile
+	runs         []domain.DevMachineAgentRun
+	reattachOnly []bool
+	onRun        func(call int)
+	outbox       []domain.AgentOutboxFile
+	takeErr      error
+	prepareErr   error
+	acked        []domain.AgentOutboxFile
 	// failCall makes that RunAgent call fail (2: the closing continuation).
 	failCall int
 	// removed are the suffixes of the containers removed by name; steps is
@@ -178,6 +179,7 @@ func (f *notebookRuntimeFake) WorktreeChangedFiles(context.Context, []domain.Dev
 
 func (f *notebookRuntimeFake) RunAgent(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, provider *domain.DevMachineAgentProvider, checkout *domain.DevMachineCheckout, secrets map[string]string, observer *AgentObserver) (*AgentExecution, error) {
 	f.runs = append(f.runs, *run)
+	f.reattachOnly = append(f.reattachOnly, observer != nil && observer.ReattachOnly)
 	if f.onRun != nil {
 		f.onRun(len(f.runs))
 	}
@@ -202,6 +204,7 @@ func (f *notebookRuntimeFake) AckOutbox(_ context.Context, _ []domain.DevMachine
 }
 
 type notebookScenario struct {
+	execution    string
 	provider     string
 	stdout       string
 	exit         int
@@ -267,7 +270,7 @@ func notebookRunWith(t *testing.T, scenario notebookScenario, prepared func(*not
 		scenario.maxRuntime = 3600
 	}
 	run := &domain.DevMachineAgentRun{
-		ID: runID, MachineID: machineID, WorkspaceID: workspaceID, TaskID: &taskID, ProviderID: scenario.provider, Mode: "autonomous",
+		Execution: scenario.execution, ID: runID, MachineID: machineID, WorkspaceID: workspaceID, TaskID: &taskID, ProviderID: scenario.provider, Mode: "autonomous",
 		Status: domain.DevMachineAgentRunStatusQueued, MaxRuntimeSeconds: scenario.maxRuntime, NotebookRequired: scenario.required, WorktreeReadOnly: scenario.readOnly,
 		CommandArgv: json.RawMessage(`["harness","the original prompt"]`),
 	}
@@ -788,4 +791,14 @@ func TestVolumeSubpathNeedsDockerAPI145(t *testing.T) {
 	require.False(t, apiAtLeast("1.44", volumeSubpathAPI))
 	require.False(t, apiAtLeast("1.9", volumeSubpathAPI))
 	require.False(t, apiAtLeast("", volumeSubpathAPI))
+}
+
+func TestMachineClosingPhaseResumesAfterManagerRestart(t *testing.T) {
+	completed, store, runtime := notebookRun(t, notebookScenario{execution: "machine", required: true, alreadyAsked: true, session: "known-session", continuation: resumeCommand})
+	require.NotNil(t, completed)
+	require.Len(t, runtime.runs, 2)
+	require.Equal(t, closingSuffix, runtime.runs[1].ContainerSuffix)
+	require.Equal(t, []bool{false, true}, runtime.reattachOnly)
+	require.Zero(t, store.asked)
+	require.Empty(t, runtime.removed)
 }

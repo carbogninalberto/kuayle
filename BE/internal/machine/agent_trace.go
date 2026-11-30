@@ -50,6 +50,7 @@ func (m *Manager) runEnvironment(ctx context.Context, machine *domain.DevMachine
 	// it: the image may be gone by the time the run ends.
 	var environment domain.AgentRunEnvironment
 	_ = json.Unmarshal(run.Environment, &environment)
+	environment.Execution = run.Execution
 	environment.Harness = run.ProviderID
 	environment.Model = run.Model
 	environment.Effort = run.Thinking
@@ -57,7 +58,7 @@ func (m *Manager) runEnvironment(ctx context.Context, machine *domain.DevMachine
 	environment.MemoryBytes = int64(machine.MemoryMB) * 1024 * 1024
 	environment.PidsLimit = int64(machine.PidsLimit)
 	environment.TimeLimitSeconds = run.MaxRuntimeSeconds
-	environment.WorktreeReadOnly = run.WorktreeReadOnly
+	environment.WorktreeReadOnly = run.WorktreeReadOnly && run.Execution != "machine"
 	if provider != nil {
 		environment.ImageRef = provider.ImageRef
 	}

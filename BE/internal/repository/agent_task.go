@@ -710,6 +710,7 @@ func beginTaskRuntimeTransaction(ctx context.Context, db *sqlx.DB, kind string, 
 // task slot. Abandoned, when set, is a machine created for this task that never
 // started and can be deleted.
 type MachineReservation struct {
+	CheckoutID uuid.UUID
 	MachineID  uuid.UUID
 	ReservedID uuid.UUID
 	Abandoned  *uuid.UUID
@@ -759,7 +760,8 @@ func machineSelectionSQL() string {
  WHERE m.workspace_id=$1 AND m.created_by_user_id=$2
  AND m.status='running' AND m.desired_status='running'
  AND m.delete_requested_at IS NULL AND m.temporary_expires_at IS NULL
- AND (policy.allow_sudo OR NOT m.sudo_enabled)
+ AND (m.agent_terminal OR EXISTS(SELECT 1 FROM dev_machine_agent_providers cp WHERE cp.machine_id=m.id AND cp.provider_id=$4 AND cp.is_custom AND cp.enabled))
+ AND (m.agent_terminal OR policy.allow_sudo OR NOT m.sudo_enabled)
  AND (policy.allow_docker OR NOT EXISTS(SELECT 1 FROM dev_machine_services s WHERE s.machine_id=m.id AND s.service_type='docker'))
  AND NOT EXISTS(SELECT 1 FROM dev_machine_agent_runs r WHERE r.machine_id=m.id AND r.task_id IS NULL AND r.status IN ('queued','starting','running','waiting_input'))
  AND NOT EXISTS(SELECT 1 FROM dev_machine_operations o WHERE o.machine_id=m.id AND o.status IN ('pending','leased')
@@ -819,7 +821,7 @@ func fullMachine(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, repos
 // machine it cannot keep, a fresh reservation for the machine it starts next.
 // uuid.Nil leaves the task without a machine.
 func saveTaskMachine(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTask, machineID uuid.UUID, freshReservation bool) error {
-	query := `UPDATE agent_tasks SET machine_id=$2,updated_at=now() WHERE id=$1 RETURNING *`
+	query := `UPDATE agent_tasks SET checkout_id=CASE WHEN machine_id IS NOT NULL AND machine_id IS DISTINCT FROM $2 THEN gen_random_uuid() ELSE checkout_id END, machine_id=$2,updated_at=now() WHERE id=$1 RETURNING *`
 	if freshReservation {
 		query = `UPDATE agent_tasks SET machine_id=$2,reserved_machine_id=gen_random_uuid(),updated_at=now() WHERE id=$1 RETURNING *`
 	}
@@ -851,9 +853,33 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 	if task.State != "preparing" {
 		return MachineReservation{}, ErrAgentTaskConflict
 	}
-	reservation := MachineReservation{ReservedID: task.ReservedMachineID}
+	reservation := MachineReservation{ReservedID: task.ReservedMachineID, CheckoutID: task.CheckoutID}
 	if task.MachineID != nil {
 		reservation.MachineID = *task.MachineID
+	}
+	// A member's checkout belongs on its root machine even if that machine
+	// disappears between the room tick and the worker claiming the turn.
+	if task.Kind == domain.AgentTaskKindReview {
+		var rootMachine *uuid.UUID
+		err := tx.GetContext(ctx, &rootMachine, `SELECT m.id FROM task_members member
+    JOIN agent_tasks root ON root.id=member.task_id AND root.workspace_id=member.workspace_id
+    LEFT JOIN dev_machines m ON m.id=root.machine_id AND m.workspace_id=root.workspace_id AND m.created_by_user_id=root.creator_id AND root.creator_id=$3 AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
+    WHERE member.member_task_id=$1 AND member.workspace_id=$2`, task.ID, task.WorkspaceID, task.CreatorID)
+		if err == nil {
+			if rootMachine == nil {
+				return MachineReservation{}, ErrAgentTaskConflict
+			}
+			if task.MachineID == nil || *task.MachineID != *rootMachine {
+				if err := saveTaskMachine(ctx, tx, task, *rootMachine, false); err != nil {
+					return MachineReservation{}, err
+				}
+			}
+			reservation.MachineID, reservation.CheckoutID = *rootMachine, task.CheckoutID
+			return reservation, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return MachineReservation{}, err
+		}
 	}
 	var gone bool
 	var abandoned *uuid.UUID
@@ -869,17 +895,17 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 		// requestPermanentDelete locks the row and queues a teardown with a
 		// generation bump, and the task never ran on that machine.
 		if err = tx.QueryRowContext(ctx, `SELECT $1::uuid=$2::uuid AND NOT EXISTS(SELECT 1 FROM dev_machines WHERE id=$1),
- EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND (status='destroyed' OR delete_requested_at IS NOT NULL)),
+ EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND (status='destroyed' OR delete_requested_at IS NOT NULL OR workspace_id<>$3 OR created_by_user_id IS DISTINCT FROM $4 OR (NOT agent_terminal AND NOT EXISTS(SELECT 1 FROM dev_machine_agent_providers p WHERE p.machine_id=$1 AND p.provider_id=$5 AND p.enabled AND p.is_custom)))),
  $1::uuid=$2::uuid AND EXISTS(SELECT 1 FROM dev_machines WHERE id=$1 AND status='queued' AND started_at IS NULL AND delete_requested_at IS NULL)`,
-			*task.MachineID, task.ReservedMachineID).Scan(&pending, &gone, &unstarted); err != nil {
+			*task.MachineID, task.ReservedMachineID, task.WorkspaceID, task.CreatorID, task.Provider).Scan(&pending, &gone, &unstarted); err != nil {
 			return MachineReservation{}, err
 		}
 		switch {
 		case gone:
-			if err = tx.GetContext(ctx, task, `UPDATE agent_tasks SET machine_id=NULL,reserved_machine_id=gen_random_uuid(),updated_at=now() WHERE id=$1 RETURNING *`, task.ID); err != nil {
+			if err = tx.GetContext(ctx, task, `UPDATE agent_tasks SET machine_id=NULL,reserved_machine_id=gen_random_uuid(),checkout_id=gen_random_uuid(),updated_at=now() WHERE id=$1 RETURNING *`, task.ID); err != nil {
 				return MachineReservation{}, err
 			}
-			reservation = MachineReservation{ReservedID: task.ReservedMachineID}
+			reservation = MachineReservation{ReservedID: task.ReservedMachineID, CheckoutID: task.CheckoutID}
 		case unstarted:
 			own := *task.MachineID
 			abandoned = &own
@@ -897,7 +923,7 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 		if err = saveTaskMachine(ctx, tx, task, machineID, abandoned != nil); err != nil {
 			return MachineReservation{}, err
 		}
-		reservation.ReservedID = task.ReservedMachineID
+		reservation.ReservedID, reservation.CheckoutID = task.ReservedMachineID, task.CheckoutID
 		return reservation, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -921,7 +947,7 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 			if err = saveTaskMachine(ctx, tx, task, uuid.Nil, abandoned != nil); err != nil {
 				return MachineReservation{}, err
 			}
-			reservation.ReservedID = task.ReservedMachineID
+			reservation.ReservedID, reservation.CheckoutID = task.ReservedMachineID, task.CheckoutID
 			if err = tx.Commit(); err != nil {
 				return MachineReservation{}, err
 			}
@@ -937,7 +963,7 @@ func (r *AgentTaskRepository) ReserveMachine(ctx context.Context, claimed domain
 	if err = saveTaskMachine(ctx, tx, task, reservation.MachineID, false); err != nil {
 		return MachineReservation{}, err
 	}
-	reservation.ReservedID = task.ReservedMachineID
+	reservation.ReservedID, reservation.CheckoutID = task.ReservedMachineID, task.CheckoutID
 	return reservation, tx.Commit()
 }
 

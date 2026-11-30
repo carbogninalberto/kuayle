@@ -117,7 +117,7 @@ func (m *Manager) refreshPackageIndex(ctx context.Context, machine *domain.DevMa
 	if machine.Status != domain.DevMachineStatusRunning || container == "" {
 		return &terminalOperationError{code: "machine_not_running", message: "the machine is not running"}
 	}
-	if !machine.SudoEnabled {
+	if !machine.SudoEnabled && !machine.AgentTerminal {
 		message := "sudo is not enabled for this machine"
 		exitCode := -1
 		_ = m.store.SetPackageIndexRefresh(ctx, machine.ID, container, domain.PackageIndexRefreshFailed, &exitCode, &message)

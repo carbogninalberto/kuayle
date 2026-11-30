@@ -163,7 +163,7 @@ test('the single machine image and its shared inputs select only their consumers
   assert.deepEqual(ids(headless.devImages), ['headless']);
   // The image serves the terminal and every agent run, so the CLI, runner,
   // Claude hook, screenshot and terminal inputs build only it.
-  for (const path of ['devmachine/common/install-agent-clis.sh', 'devmachine/common/check-agent-cli-flags.sh', 'devmachine/common/kuayle-agent-runner',
+  for (const path of ['devmachine/common/install-agent-clis.sh', 'devmachine/common/check-agent-cli-flags.sh', 'devmachine/common/kuayle-agent-runner', 'devmachine/common/kuayle-machine-agent',
     'devmachine/common/kuayle-live-inbox-hook.cjs', 'devmachine/common/claude-managed-settings.json', 'devmachine/common/kuayle-screenshot.cjs',
     'devmachine/common/kuayle-terminal-session', 'devmachine/common/tmux.conf', 'devmachine/common/kuayle-agent-sign-in.sh',
     'devmachine/common/kuayle-claude-config.cjs', 'devmachine/common/kuayle-task-claude']) {

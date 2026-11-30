@@ -10,9 +10,9 @@ Dev Machines target trusted self-hosted workspaces. Docker hardening reduces ris
 
 ## Principles
 
-- A Dev Machine is a logical workspace composed of cooperating containers: a developer terminal, on-demand agent containers, an egress proxy and an optional Docker daemon. Every developer and agent container runs the one machine image (`DEV_MACHINE_HEADLESS_IMAGE`).
+- A Dev Machine has a developer terminal, an egress proxy and an optional Docker daemon. Built-in agents run in the terminal using `DEV_MACHINE_HEADLESS_IMAGE`. Custom CLI attempts run in their configured image.
 - Generic machine creation does not require repository, branch, issue, project, or manual TTL input. Friendly random names are case-insensitively unique per creator within a workspace and can be checked through the availability API.
-- Repository defaults resolve from issue, then project, then team, then workspace. A manually used machine has affinity to one repository and can host multiple issue worktrees from it. A machine that agent tasks use serves several repositories: each repository is cached once on the machine and every task gets its own worktree. Tasks in the same workspace can share a suitable running machine under the [task machine reuse](#task-machine-reuse) rules.
+- Repository defaults resolve from issue, then project, then team, then workspace. A manually used machine has affinity to one repository and can host multiple issue worktrees from it. A machine that agent tasks use serves several repositories: each repository is cached once on the machine and every task gets its own worktree. Tasks by the same creator in the same workspace can share a suitable running machine under the [task machine reuse](#task-machine-reuse) rules.
 - The Kuayle API does not receive the Docker socket.
 - Agent, developer, egress, and gateway containers do not receive the host Docker socket. A machine may have its own sandboxed Docker daemon (see [Machine Docker daemon](#machine-docker-daemon)), never the host's.
 - The Machine Manager is the only Dev Machines runtime component with Docker socket access and is treated as host-privileged. The separately optional system updater also mounts the socket when enabled.
@@ -73,23 +73,23 @@ Dev Machines target trusted self-hosted workspaces. Docker hardening reduces ris
 
 ```text
 Dev Machine
-├── terminal            developer container: ttyd:7681, tmux, Git checkouts
-├── agent-*             on-demand container per agent run, check, preview, tool or command
+├── terminal            developer container: ttyd:7681, tmux, Git checkouts and built-in agent processes
+├── agent-*             on-demand custom CLI, check, preview, tool or command container
 ├── egress              outbound HTTP/HTTPS policy proxy
 ├── docker              optional rootless Docker daemon (workspace policy allow_docker)
 ├── private network     Docker bridge with internal=true
 └── workspace volume    repository worktrees and generated artifacts
 ```
 
-Every created container has a deterministic name and labels containing `workspace_id`, `machine_id`, and `routing_key`. Runtime discovery never depends on a publicly exposed port. Every machine has the `profile` `headless` and the `terminal` and `egress` service records (plus `docker` when the workspace allows a daemon); agent services are created for individual runs.
+Every created container has a deterministic name and labels containing `workspace_id`, `machine_id`, and `routing_key`. Runtime discovery never depends on a publicly exposed port. Every machine has the `profile` `headless` and the `terminal` and `egress` service records (plus `docker` when the workspace allows a daemon); container-backed agent runs have individual service records. Machine exec logs reference the terminal service and the run ID.
 
-The shared workspace is writable by developer and agent containers. The egress container does not receive the workspace mount. Per-container home, `/tmp`, `/run`, and secret paths use tmpfs scratch mounts.
+The shared workspace is writable by developer and agent containers. The egress container does not receive the workspace mount. The terminal's default home, `/tmp`, `/run` and secret paths use tmpfs. Each built-in attempt has its own home and temporary directory on the workspace volume.
 
-The terminal and every agent-class container run the single machine image, `DEV_MACHINE_HEADLESS_IMAGE` (`devmachine/headless`, see its [README](devmachine/headless/README.md)): an unminimized Ubuntu with common tools, all eight built-in agent CLIs, a fixed font set, Playwright with its Chromium and `kuayle-screenshot`. ttyd listens on `7681`, and terminal sessions attach to named tmux sessions under the container's `HOME`, process tree, tools, and `/workspace`.
+The terminal and built-in workloads use the machine image, `DEV_MACHINE_HEADLESS_IMAGE` (`devmachine/headless`, see its [README](devmachine/headless/README.md)): an unminimized Ubuntu with common tools, all eight built-in agent CLIs, a fixed font set, Playwright with its Chromium and `kuayle-screenshot`. ttyd listens on `7681`, and terminal sessions attach to named tmux sessions under the container's `HOME`, process tree, tools, and `/workspace`.
 
 **Upgrading from the multi-image layout (migration 215).** Earlier releases also had `standard` machines with a code-server IDE (sharing its container with the terminal), an optional KasmVNC/Chrome browser, an activity collector, provider-specific agent images and Development Environment snapshots. `000215_single_machine_image` makes every machine `headless`: a standard machine's terminal keeps its record with no image, so the next start (or the idle image update of a running machine) replaces the IDE container with a terminal container from the single image, and a machine without a terminal gets one. The `ide`, `browser` and `collector` service rows are deleted (their containers are removed at the next provisioning, `removeRetiredServiceContainers`), variables targeted at `ide` move to `terminal` (an existing terminal variable of the same name wins), and browser and collector variables, `dev_machine_tokens`, `dev_machine_environments`, `snapshot_environment` operations and the `environment_id`, `environment_builder` and `services_config` columns are dropped. The workspace volume is kept. The machine manager removes leftover snapshot images (label `com.kuayle.kind=dev-machine-environment`) when it starts (`RemoveEnvironmentImages`). The down migration restores the schema only, not the removed data.
 
-Agent containers are created on demand, one per run (`kuayle-<routing key>-agent-<run>`). Tasks can share a machine up to its [task limit](#task-machine-reuse), each in its own worktree. A user's own (non-task) agent run keeps the machine to itself (partial unique index `idx_dev_machine_agent_runs_one_active_manual`).
+Migration 217 records the execution backend at dispatch. Built-in attempts and their closing continuations execute in the terminal. Custom providers and attempts created before the migration use their per-run containers (`kuayle-<routing key>-agent-<run>`). Tasks can share a machine up to its [task limit](#task-machine-reuse), each in its own worktree. A user's own (non-task) agent run keeps the machine to itself (partial unique index `idx_dev_machine_agent_runs_one_active_manual`).
 
 ## Network Isolation
 
@@ -97,7 +97,7 @@ The manager creates `kuayle-machine-{routing-key}` with Docker's `Internal` opti
 
 No machine workload joins the PostgreSQL, Redis, API, or Compose control network. The egress container is the only machine service also attached to the shared external `kuayle-machine-egress` network.
 
-Workloads receive `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, and their lowercase spellings (curl, wget and apt read only `http_proxy` for plain HTTP), pointing to their machine's egress container. The machine image keeps these variables through `sudo` (`env_keep` in `/etc/sudoers.d/kuayle`), so `sudo apt-get update` and package installs (in agent containers, and in the terminal of a machine that allows sudo) reach the distribution mirrors through the proxy. The proxy:
+Workloads receive `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, and their lowercase spellings (curl, wget and apt read only `http_proxy` for plain HTTP), pointing to their machine's egress container. The machine image keeps these variables through `sudo` (`env_keep` in `/etc/sudoers.d/kuayle`), so `sudo apt-get update` and package installs (in agent containers and sudo-capable terminals) reach the distribution mirrors through the proxy. The proxy:
 
 - rejects IP-literal destinations;
 - resolves hostnames itself and rejects private, loopback, link-local, multicast, and unspecified addresses;
@@ -228,9 +228,9 @@ ports. The start scripts install the Kuayle-owned `kuayle-qa` skill for Claude
 Code, Codex and OpenCode (`~/.claude/skills/kuayle-qa/SKILL.md`,
 `~/.codex/skills/kuayle-qa/SKILL.md`, `~/.config/opencode/skill/kuayle-qa/SKILL.md`), refreshed on every start, and the
 `kuayle-agents` messaging skill, which the agent runner also installs in each
-autonomous attempt's container. Autonomous agent attempts run in separate,
-temporary agent containers whose servers stop with the run. An agent checks its
-own work there: the machine image ships Playwright (its Chromium in `/opt/ms-playwright`, which only
+autonomous attempt's home. Built-in attempts run in their own process group
+in the terminal, and the manager stops that group when the attempt ends. An agent checks its
+own work in the task checkout: the machine image ships Playwright (its Chromium in `/opt/ms-playwright`, which only
 `kuayle-screenshot` points at, so a project's own Playwright installs its browsers as
 usual; the version `WEB/package-lock.json` locks) and `kuayle-screenshot URL FILE
 [--width --height --scale --full-page --wait-for SEL --dark --timeout]`
@@ -270,16 +270,14 @@ container:
   install` for the system packages a project needs, because the image ships no
   compilers (`build-essential` pulls `linux-libc-dev`, whose kernel advisories
   fail the image scan) and Development Environments no longer exist.
-- **The developer terminal, when the workspace allows it.** Workspace
-  administrators can allow passwordless `sudo` in the terminal of new machines.
-  It is off by default: migration 93 adds
-  `dev_machine_workspace_policies.allow_sudo` (Settings → Dev Machines →
-  policy) and `dev_machines.sudo_enabled`, which records the switch when a
-  machine is created. A policy update that omits `allow_sudo` keeps the current
-  value, and a workspace import resets it to off. Once it is turned off,
-  spawning or starting a machine created with sudo fails with
-  `sudo_not_allowed` (the machine must be recreated): its containers keep the
-  configuration they were created with.
+- **Terminals provisioned for agents.** A task machine, or a personal machine
+  created with a built-in provider, records `agent_terminal`. Anyone able to
+  use its terminal has passwordless sudo, including its owner's agents.
+  The workspace “sudo in terminals” setting applies to terminal-only machines.
+  Temporary conversation machines keep their restricted terminal.
+- **Other personal terminals.** The workspace can enable sudo at creation
+  (`allow_sudo`, recorded in `sudo_enabled`). Turning it off blocks subsequent
+  starts of these sudo-enabled terminals.
 
 **Containers.** A relaxed container has a writable root filesystem, no
 `no-new-privileges`, and Docker's default capability set minus `NET_RAW`. It
@@ -291,26 +289,16 @@ with hard quotas (the default) it is bounded by the machine's disk size
 (Docker's `size` storage option, which the data root's project quotas
 support); in monitored mode nothing bounds it and the host free-space floor is
 the only protection. The egress and Docker daemon containers never get this
-relaxation. Root-filesystem
-changes last until the container is recreated: system packages an agent
-installs are gone at the next attempt, check or command, while language
-dependencies on `/workspace` (for example `node_modules` or a Python virtual
-environment in the worktree) persist.
+relaxation. Packages installed in a built-in attempt persist in the terminal's writable
+layer until recreation. Files on the workspace volume survive recreation.
 
-**What this allows.** Autonomous attempts run unattended on prompts that can
-include untrusted issue, comment and repository content, so a prompt-injected
-agent can act as root inside its own container: install tooling, read every
-file in the container regardless of ownership, or edit
-`/etc/claude-code/managed-settings.json` (which then affects only that run). It
-still cannot leave the container's network, reach private addresses or bypass
-the egress proxy's lists, and it holds only the run's own credentials. Anything
-an agent writes to `/workspace` (including the npm prefix below and Git hooks)
-can still run later in a person's terminal, with sudo if the machine has it;
-review agent changes as before. Agent attempts' `PATH` omits that workspace npm
-prefix, so they run the image's pinned CLIs. A task preview runs the worktree's
-preview command in the task's own preview container, which holds none of the
-developer container's secrets (see [App ports](#app-ports)), and only when the
-task's creator asks, never when a task reaches review.
+**Trust boundary.** The owner, terminal and all built-in attempts on the
+machine share one trust domain. An agent can read sibling processes and
+credentials, replace system binaries or managed hooks, or change another
+checkout. A planning or review turn still has its before/after worktree
+comparison and publication rules. Its files are writable from an exec.
+The terminal remains subject to the machine network, capability and resource
+limits. Previews require creator approval and run in separate containers.
 
 Assistant command runs (`run_command`, `run_command_write`) use the same
 agent-class configuration, so they can install the packages they need for
@@ -617,7 +605,7 @@ Completed autonomous provider stdout/stderr is collected and redacted before per
 
 ### Human and Agent
 
-The user attaches native terminal tabs rendered by the main UI and opens exposed app ports from Kuayle. Terminal tabs speak `ttyd.v1` over the dedicated terminal host and attach to tmux sessions inside the developer container. All eight built-in CLIs are available directly from that terminal. There is no in-browser IDE or remote browser. Agents run only as [agent tasks](BE/docs/agent-tasks.md) started from an issue chat (or an automation); each attempt is a `dev_machine_agent_runs` record that runs in a separate container autonomously to completion under a timeout. The manual "Run agent" dialog, its run list and trace sheet, and the `agent-runs` HTTP routes were retired; existing run records stay as task attempts.
+The user attaches native terminal tabs rendered by the main UI and opens exposed app ports from Kuayle. Terminal tabs speak `ttyd.v1` over the dedicated terminal host and attach to tmux sessions inside the developer container. All eight built-in CLIs are available directly from that terminal. There is no in-browser IDE or remote browser. Agents run only as [agent tasks](BE/docs/agent-tasks.md) started from an issue chat (or an automation); each attempt has a `dev_machine_agent_runs` record and a timeout. New built-in attempts run through Docker exec in the creator's terminal. Custom providers and existing container-backed attempts use their per-run container. The manual "Run agent" dialog, its run list and trace sheet, and the `agent-runs` HTTP routes were retired; existing run records stay as task attempts.
 
 ### Agent Only
 
@@ -742,9 +730,10 @@ conversations before delivery; every action is audited.
 A task also has a [live channel](BE/docs/agent-tasks.md#live-channel)
 (migration 95, `agent_live_messages`) between its creator (or the orchestrator
 acting for them) and its running agent. Queued messages reach a running
-attempt within seconds as `<seq>.json` files in a per-run Docker volume mounted
-read-only at `/run/kuayle/inbox` in the agent container, outside the worktree;
-the manager fills it through a writer container that is never started. Claude
+attempt within seconds as `<seq>.json` files in the exec
+phase directory named by `KUAYLE_LIVE_INBOX`. The manager delivers files into
+it by exec and atomic rename. Container-backed runs retain their read-only
+inbox volume at `/run/kuayle/inbox` and their stopped writer container. Claude
 Code receives them after each tool call (and before it stops) through a
 `PostToolUse`/`Stop` hook installed in the machine image's managed settings
 (`/etc/claude-code/managed-settings.json`).
@@ -885,7 +874,7 @@ A `custom` size picks CPU (1, 2, 4, 6, 8, 12 or 16 vCPU) and memory (2, 4, 8, 12
 
 **Task machines.** Machines Kuayle creates itself for agent tasks (issue delegations, the assistant's delegate tool and automations all go through agent tasks) are headless custom machines sized by the workspace policy's `task_machine_cpu_millis`, `task_machine_memory_mb` and `task_machine_disk_gb` (Settings → Dev Machines → Policy → Task machines). The defaults are 4 vCPU, 8 GB and 20 GB; migration 90 gives existing workspaces the same values (task machines were previously `small`, whose 4 GB left an agent such as Claude Code 1.4 GB and was OOM-killed under builds). The same size rules apply, and the task disk must stay within `max_disk_gb`. Changes affect task machines created afterwards; reused task machines keep their size.
 
-The manager assigns a bounded percentage of the profile to each service and applies Docker `NanoCPUs`, memory, memory-swap, and PID limits (`containerSharePercent` in `BE/internal/machine/docker.go`). An agent run receives 50%, the terminal container 40% and the egress proxy 5%; with a Docker daemon, which takes 40%, the agent and the terminal receive 35% each. Shares are per-container ceilings, not reservations: without Docker the shares add up to about the machine, and with Docker the agent and terminal ceilings overlap (120%) so the terminal people use by hand is not squeezed below the agent. An 8 GB task machine therefore gives its agent 4 GB (2.8 GB with Docker). PID limits count threads. Agent containers, including manual checks and custom tools, get at least 4,096 PIDs up to the machine's configured PID limit, or their share if higher. Migration 194 raises the machine default from 512 to 4,096 and updates machines with the previous default. The terminal retains its 1,024-PID floor. Other services keep their share, with at least 32. Manual checks keep the 35% agent share because their compose services share another 30%. When agent tasks share a machine, the memory limit of each agent attempt and manual check container is the agent share divided by the tasks with a running attempt or check there, the new one included (`agentMemoryBytes`, counted from the machine's running agent containers when a container is created and again on resize), with at least 1 GB (`agentMinimumMemoryBytes`) and never more than the undivided share. The limits then add up to about the agent share instead of a multiple of the machine, so a busy machine reclaims cache and slows down rather than the kernel stopping agents with exit code 137; a container keeps the limit it started with until the machine is resized. CPU and PID limits apply per container without division among tasks. These CPU and memory shares apply to machines that do not share their resources ([shared machine resources](#shared-machine-resources)); PID shares always apply. Workloads use a read-only root filesystem, tmpfs scratch paths, `CapDrop=ALL`, `no-new-privileges`, the Docker default seccomp profile or a configured replacement, and AppArmor where available, except that agent-class containers always, and the terminal of a workspace that allows sudo, get the sudo relaxation (see [Sudo in machines](#sudo-in-machines)). Docker's `json-file` logs rotate at 10 MiB with three files per container, and removal paths also remove anonymous image volumes.
+The manager assigns a bounded percentage of the profile to each service and applies Docker `NanoCPUs`, memory, memory-swap, and PID limits (`containerSharePercent` in `BE/internal/machine/docker.go`). With individual container limits, the terminal on an agent machine gets 90% of machine CPU and memory, or 55% when the Docker daemon gets 40%. Egress gets 5%. The terminal has at least 4,096 PID slots for all agents together. Container-backed agents and checks retain their previous 50% share (35% with Docker), split for memory across running container-backed tasks with the existing 1 GiB floor. Terminal-only machines keep their previous 40% or 35% ceiling and 1,024-PID floor. On hosts using a machine slice, the slice bounds total CPU and memory and workload containers can borrow the full allocation. There is no separate exec memory limit or per-run CPU, RSS or peak PID sample. Machine metrics include the agents. Exit 137 on an exec is reported as a possible shared memory limit. A SIGKILL exit alone cannot establish an OOM kill.
 
 **Live resize.** `PATCH /dev-machines/:machineId` with any of `cpu_millis`,
 `memory_mb` and `disk_gb` (omitted values keep the current size; a request
@@ -914,10 +903,8 @@ A rejected resize clears the pending size and records `resize_error`. Events:
 **Release images.** Each machine service and agent provider records the image
 it was created with (`dev_machine_services.image_ref`,
 `dev_machine_agent_providers.image_ref`); the manager moves them to the
-installed release's images, its `DEV_MACHINE_*_IMAGE` settings. A new run of a
-built-in agent uses the release's machine image and records it on the provider; a
-run that already has a container keeps its image so it can resume, and a custom
-agent keeps its configured image. A machine's own containers (egress, Docker daemon
+installed release's images, its `DEV_MACHINE_*_IMAGE` settings. Built-in execs use the image actually running the terminal. Existing
+container attempts resume on their original images and custom CLIs use their configured image. A machine's own containers (egress, Docker daemon
 and terminal) are recreated from the release images: when a stopped machine starts, and, for a running machine, by an
 `update_images` operation (migration `000108_machine_image_updates`) that
 reconciliation queues for an outdated machine or one with finished run
@@ -973,7 +960,7 @@ Workspace policy controls:
 ### Task machine reuse
 
 A new task uses a running machine owned by its creator in the same workspace.
-The machine must satisfy the workspace's sudo and Docker policies. Temporary
+Unattended automations act as their owner. An approved automation acts as its approver. Placement follows that task creator. Pipeline member turns use the root task's machine and wait for its slots. Built-in attempts need an agent terminal. Manual machines are creator-scoped, and terminal-only machines remain available for their configured custom providers. Placement and dispatch check ownership in the workspace. Temporary
 machines and machines being deleted are excluded. A manual agent session or
 pending or leased stop, pause, teardown, check, tool or command also excludes
 the machine.
@@ -1095,7 +1082,7 @@ The manager still samples workspace usage, stores resource telemetry, emits `res
 
 `DEV_MACHINE_DISK_QUOTA_MODE=monitored` is an explicit operator opt-in for hosts whose Docker data root cannot provide project quotas (for example ext4). The manager then skips the startup quota probe and creates workspace volumes without the `size` option, labelled `com.kuayle.workspace-quota-mode=monitored` and with the limit in `com.kuayle.workspace-quota-bytes`. The workspace volume is unbounded, and so are the writable root filesystems of agent-class containers and sudo terminals (see [Sudo in machines](#sudo-in-machines)): other root filesystems are read-only, `/tmp` and home directories are size-limited tmpfs, and container logs are capped. Because those tmpfs mounts are small (256 MiB `/tmp`, 512 MiB home, where the images keep Go's caches), check, manual check, custom tool, preview and autonomous agent containers point `TMPDIR`/`TMP`/`TEMP`, `GOTMPDIR`, `GOCACHE`, `GOMODCACHE`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `npm_config_cache`, `PIP_CACHE_DIR` and `YARN_CACHE_FOLDER` at a per-run directory `/workspace/.kuayle/tmp/<container key>` on the workspace volume (`BE/internal/machine/run_tmp.go`). These settings override a custom image's own `XDG_DATA_HOME` and `XDG_STATE_HOME`. A fixed shell prelude recreates the directory when the container starts and unsets the overrides if it cannot. Checks, tools and previews remove the directory when their commands end. The manager removes an attempt's directory through the developer container once the attempt ends. An OpenCode task attempt links `opencode/` in its data and state directories to the task's session directory `/workspace/.kuayle/agent-sessions/<task>/opencode/`, so the next attempt continues its session with `--session`; a Goose task attempt links its data directory's `goose/sessions` there the same way (see [native session resume](BE/docs/agent-tasks.md#native-session-resume-and-handoff)). Interactive attempts keep the tmpfs defaults.
 
-Enforcement becomes detect-and-stop: every 30-second reconciliation measures `/workspace` (with `/usr/bin/du` run in the machine's terminal container as root and as the machine user, the larger total counting, so a directory only one of them can read does not hide its size; a machine whose workspace allows sudo can still under-report its own usage), warns at 90 % and stops the machine at 100 % (the volume is kept). A host free-space floor protects co-located workloads: when the Docker data-root filesystem (measured with `statfs` on a read-only mount of it in the manager, or with `/usr/bin/df` as root in a running terminal container whose root filesystem is read-only, never a sudo terminal a user could tamper with, when no mount is configured) has less free space than `DEV_MACHINE_HOST_DISK_MIN_FREE_GB` or `DEV_MACHINE_HOST_DISK_MIN_FREE_PERCENT`, every running machine is stopped with `resource.host_disk_floor` and new starts fail with `host_disk_low` until a fresh measurement shows space has been recovered. A fast writer can exceed its limit between two checks, so the floor must leave enough headroom for that overshoot. The workspace policy API reports `disk_quota_mode`, and the UI labels limits as monitored and warns administrators. Hard mode remains the default and recommended configuration.
+Enforcement becomes detect-and-stop: every 30-second reconciliation measures `/workspace` (with `/usr/bin/du` run in the machine's terminal container as root and as the machine user, the larger total counting, so a directory only one of them can read does not hide its size; a sudo-capable terminal can still under-report its own usage), warns at 90 % and stops the machine at 100 % (the volume is kept). A host free-space floor protects co-located workloads: when the Docker data-root filesystem (measured with `statfs` on a read-only mount of it in the manager, or with `/usr/bin/df` as root in a running terminal container whose root filesystem is read-only, never a sudo terminal a user could tamper with, when no mount is configured) has less free space than `DEV_MACHINE_HOST_DISK_MIN_FREE_GB` or `DEV_MACHINE_HOST_DISK_MIN_FREE_PERCENT`, every running machine is stopped with `resource.host_disk_floor` and new starts fail with `host_disk_low` until a fresh measurement shows space has been recovered. A fast writer can exceed its limit between two checks, so the floor must leave enough headroom for that overshoot. The workspace policy API reports `disk_quota_mode`, and the UI labels limits as monitored and warns administrators. Hard mode remains the default and recommended configuration.
 
 ## Secrets
 
@@ -1106,8 +1093,8 @@ Secret flow:
 1. The API validates the target service and provider, encrypts the value, and stores only ciphertext.
 2. The manager decrypts only active secrets matching the service or agent run.
 3. Agent runs receive only names explicitly selected in `allowed_secrets`; required provider names must also resolve to active, unexpired, non-revoked stored secrets before a run is queued.
-4. The manager creates a tmpfs at `/run/kuayle-secrets` and copies files after container start, so secret values do not appear in Docker container configuration.
-5. A small entrypoint loads values only into the target child process and removes the files.
+4. For container-backed workloads the manager creates a tmpfs at `/run/kuayle-secrets` and copies files after container start, so secret values do not appear in Docker container configuration.
+5. Its entrypoint loads and removes the files. Machine execs receive the authorized snapshot in their own Docker exec environment. Their runner skips the machine-wide handoff. Each phase uses its own home and 0700 directory on the workspace volume.
 6. The egress container receives no workspace secrets.
 7. Manager-captured provider logs are redacted with the exact injected values.
 
@@ -1119,9 +1106,9 @@ Settings → Agent configuration manages workspace model servers and which codin
 
 Model discovery calls `GET <openai>/models` with a bearer key, or `GET <anthropic>/v1/models` with `x-api-key`, through a client that dials only public addresses unless `AI_ALLOW_PRIVATE_NETWORK` is set and never follows redirects. A saved server's key is only sent to the URLs saved with it. At most 500 IDs matching `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}` are kept. Discovery returns labels from `display_name` or `name` as an optional `model_names` map keyed by ID. The settings form saves the map alongside the IDs. Pickers use the ID as the label when a server supplies no display name or when its list predates label storage.
 
-Servers are workspace data. The terminal container receives the default server; an agent run receives only the server recorded on it. The manager copies `KUAYLE_MODEL_API_KEY`, `KUAYLE_MODEL`, `KUAYLE_MODEL_THINKING`, `KUAYLE_MODEL_LIST`, `KUAYLE_MODEL_OPENAI_BASE_URL` and, for an Anthropic-compatible server, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the Claude Code model aliases into `/run/kuayle-secrets`; the egress container never receives them. Rotating a key therefore applies the next time the developer or agent container starts.
+Servers are workspace data. The terminal receives the default server and the manager configures each attempt with its recorded server. These settings include `KUAYLE_MODEL_API_KEY`, `KUAYLE_MODEL`, `KUAYLE_MODEL_THINKING`, `KUAYLE_MODEL_LIST`, `KUAYLE_MODEL_OPENAI_BASE_URL` and, for an Anthropic-compatible server, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the Claude Code model aliases. The manager passes them in the exec environment for built-in attempts and through `/run/kuayle-secrets` for the terminal and container-backed agents. A rotated key takes effect on the next terminal start or newly dispatched attempt.
 
-The terminal start script and the autonomous agent runner create `$HOME/.codex/config.toml` (mode 0600) for the default server only when the file is absent, map Codex `off` to `none`, and leave an existing user-managed configuration unchanged. They also generate `$HOME/.codex/model-catalogs/kuayle.json` from the installed Codex's bundled catalog (`codex-model-catalog.cjs`) for the server's models, so Codex's `/model` picker offers only those; if generation fails, the config omits the catalog and the configured model still works. Because the home directory is a small in-memory tmpfs, the same scripts link `~/.codex/packages` (Codex's managed app-server, about 400 MB per version) to `/workspace/.kuayle/codex-packages`, so the download lives on the machine's workspace volume and is shared by its terminal and agent containers.
+The terminal start script and the autonomous agent runner create `$HOME/.codex/config.toml` (mode 0600) for the default server only when the file is absent, map Codex `off` to `none`, and leave an existing user-managed configuration unchanged. They also generate `$HOME/.codex/model-catalogs/kuayle.json` from the installed Codex's bundled catalog (`codex-model-catalog.cjs`) for the server's models, so Codex's `/model` picker offers only those; if generation fails, the config omits the catalog and the configured model still works. The same scripts link `~/.codex/packages` (Codex's managed app-server, about 400 MB per version) to `/workspace/.kuayle/codex-packages`, so the download lives on the machine's workspace volume and is shared by its terminal and agent containers.
 
 ### Agent sign-in
 
@@ -1163,11 +1150,11 @@ A task's creator can pause its running workflow and resume it from the same step
 
 Details are in [BE/docs/agent-tasks.md](BE/docs/agent-tasks.md#pause-and-resume).
 
-Later runs of that user receive the sign-in as the scoped secret `KUAYLE_CLAUDE_CREDENTIALS` or `KUAYLE_CODEX_AUTH`; its token strings are added as further secrets so output redaction covers them. The runner writes the file into the run's in-memory home (mode 0600) and unsets the variable. Because agents may rotate refresh tokens, the runner then runs the harness as a child (forwarding stop signals and keeping its exit status) and afterwards copies the possibly refreshed file to `/workspace/.kuayle/sign-in-return/<run-id>.json` (mode 0600); the manager reads and deletes it right after the run and stores it when it changed. The sign-in is therefore briefly on the user's own machine volume at the end of each such run. Sign-ins are never returned by the API.
+Later runs of that user receive the sign-in as the scoped secret `KUAYLE_CLAUDE_CREDENTIALS` or `KUAYLE_CODEX_AUTH`; its token strings are added as further secrets so output redaction covers them. The runner writes the file into the phase home (mode 0600) and unsets the variable. Because agents may rotate refresh tokens, the runner then runs the harness as a child (forwarding stop signals and keeping its exit status) and afterwards copies the possibly refreshed file to `/workspace/.kuayle/sign-in-return/<run-id>.json` (mode 0600); the manager reads and deletes it right after the run and stores it when it changed. An exec run's private home and its credentials remain on the workspace volume until settlement and cleanup. Sign-ins are never returned by the API.
 
 **Claude Code token.** `claude setup-token` prints a one-year OAuth token for a Claude Pro, Max, Team or Enterprise subscription; it can only make model requests. A user saves it with `PUT /agent-sign-ins/claude-code/token` (`{"token": "..."}`; one line of 20-1024 printable ASCII characters, surrounding whitespace trimmed; the `sk-ant-oat01-` prefix is not required). It is encrypted with `DEV_MACHINE_ENCRYPTION_KEY` into `agent_sign_ins` with `kind='token'` next to any captured `kind='credentials'` file (migration `000081_agent_sign_in_tokens`; a token is allowed only for `claude-code`; rolling back deletes saved tokens). `expires_at` is set to one year after saving: never later than the real expiry, so a token past it is skipped (the run falls back to the captured file, or asks to sign in again). A run receives it as the scoped secret `CLAUDE_CODE_OAUTH_TOKEN`, redacted from output; nothing is written to the run's home and nothing is handed back. When the task's creator has saved a token, `POST /agent-tasks/:taskId/sign-in` skips the terminal capture and starts the new attempt directly.
 
-**OpenCode API key.** OpenCode has no terminal sign-in Kuayle can capture, and an `opencode auth login` made in a terminal does not reach a run, whose home is in memory. A user instead saves an OpenCode API key (for example the key of an OpenCode Go subscription, opencode's `opencode-go` provider) with the same `PUT /agent-sign-ins/opencode/token` (`{"token": "..."}`, the same one line of 20-1024 printable ASCII characters; no prefix is assumed). It is stored like the Claude Code token: encrypted with `DEV_MACHINE_ENCRYPTION_KEY` into `agent_sign_ins` with `kind='token'`, per workspace and user, and never returned (migration `000141_opencode_api_key` allows `opencode` there, as a token only; rolling back deletes saved OpenCode keys). An API key has no known lifetime, so `expires_at` stays null and the API reports no expiry estimate: the one-year estimate applies only to `claude setup-token`. Every OpenCode run requested by that user (tasks, workflow steps, reviews and retries) receives it as the scoped secret `OPENCODE_API_KEY`, the environment variable opencode's provider catalog declares for `opencode-go`, through `/run/kuayle-secrets` like other run secrets and redacted from output; runs of other agents never receive it. An `OPENCODE_API_KEY` machine secret the run is allowed to use takes precedence, as `ANTHROPIC_API_KEY` does for Claude Code. An OpenCode run without a saved key is not stopped for sign-in, because OpenCode can be configured in other ways; a missing or rejected key shows as the agent's own error. Kuayle does not verify the key when it is saved. With an explicit `DEV_MACHINE_EGRESS_ALLOWLIST`, add `opencode.ai`.
+**OpenCode API key.** OpenCode has no terminal sign-in Kuayle can capture, and an `opencode auth login` made in a terminal does not reach a run, which has a separate home. A user instead saves an OpenCode API key (for example the key of an OpenCode Go subscription, opencode's `opencode-go` provider) with the same `PUT /agent-sign-ins/opencode/token` (`{"token": "..."}`, the same one line of 20-1024 printable ASCII characters; no prefix is assumed). It is stored like the Claude Code token: encrypted with `DEV_MACHINE_ENCRYPTION_KEY` into `agent_sign_ins` with `kind='token'`, per workspace and user, and never returned (migration `000141_opencode_api_key` allows `opencode` there, as a token only; rolling back deletes saved OpenCode keys). An API key has no known lifetime, so `expires_at` stays null and the API reports no expiry estimate: the one-year estimate applies only to `claude setup-token`. Every OpenCode run requested by that user (tasks, workflow steps, reviews and retries) receives it as the scoped secret `OPENCODE_API_KEY`, the environment variable opencode's provider catalog declares for `opencode-go`, through its exec environment or container secret handoff and redacted from output; runs of other agents never receive it. An `OPENCODE_API_KEY` machine secret the run is allowed to use takes precedence, as `ANTHROPIC_API_KEY` does for Claude Code. An OpenCode run without a saved key is not stopped for sign-in, because OpenCode can be configured in other ways; a missing or rejected key shows as the agent's own error. Kuayle does not verify the key when it is saved. With an explicit `DEV_MACHINE_EGRESS_ALLOWLIST`, add `opencode.ai`.
 
 **Sign-ins in the owner's own terminal.** The machine owner's terminal shells use the owner's own sign-ins, so `claude` and `codex` start signed in. Only the machine's creator (`created_by_user_id`), in the machine's workspace, is read; a machine never receives another user's sign-in, and only agents the workspace policy allows (`allowed_providers`) are included. An agent the developer container already reaches through the workspace's default model server or an API key secret of the `terminal` service is left out. The manager writes the set (a saved Claude Code token with its expiry in Unix seconds, `claude-code.token-expires`; the captured Claude Code credentials file; the Codex `auth.json`; a saved OpenCode API key, `opencode.api-key`; and a `managed` list) as a tar archive on stdin into `~/.kuayle/agent-sign-ins` (0700, files 0600) in the container's in-memory home, never on the workspace volume and never in argv or the container environment. It does so after every spawn, start and recovery, and on a `sync_agent_sign_ins` operation (migration `000103_agent_sign_in_sync`) that saving, replacing or deleting a sign-in (including a terminal capture and a run's refreshed sign-in) queues in the same transaction for each running machine the user owns in that workspace; a pending sync is not queued twice, and rollback refuses while one is queued. `kuayle-agent-sign-in.sh`, sourced by `kuayle-shell` for each interactive shell, exports the token as `CLAUDE_CODE_OAUTH_TOKEN` (the same environment variable a run gets) until its recorded expiry, then falls back to the captured file (an expired token is never synced at all). It exports a saved OpenCode API key as `OPENCODE_API_KEY` unless the shell already has one; the key is synced only when the policy allows `opencode` and the `terminal` service has no `OPENCODE_API_KEY` secret, OpenCode is not listed in `managed`, and a missing key prints no hint. It installs a credentials file only where the user has no login of their own: a copy in `~/.kuayle/agent-sign-ins-installed` recognises Kuayle's file, so a later change replaces it, and a removal, or Kuayle no longer signing that agent in (the policy stopped allowing it, or a model server or API key now configures it), deletes it, while a login the user made in the terminal is never overwritten or removed and keeps precedence over the token. Changes therefore apply to the next shell; a shell that is already open keeps its environment. Without a sign-in for a managed agent, the first pane of each terminal tab prints how to sign in (`claude setup-token` saved under Settings > Agent configuration > Your sign-ins, or `codex login --device-auth`). Every start also pre-seeds `~/.claude.json` (`kuayle-claude-config.cjs`) with `hasCompletedOnboarding` when it is missing, so the first-run screens are skipped while values the user set, and their own login, are kept. Workspace trust is never pre-granted: a checkout's committed `.claude/settings.json` hooks run with the user's permissions and could read the synced sign-in, so Claude Code keeps asking the user to trust each checkout. A refreshed credentials file can diverge between a terminal and Kuayle's copy when both refresh the same OAuth login; the saved token has no refresh and avoids this.
 
@@ -1886,8 +1873,8 @@ The self-hosting `dev-machine-images` profile builds the machine image (`devmach
 - A machine's own Docker daemon (opt-in, `allow_docker`) runs with relaxed seccomp/AppArmor, unmasked proc/sys and `SETUID`/`SETGID` unless `DEV_MACHINE_DOCKER_RUNTIME` selects Sysbox. Machine users control a rootless daemon in its own user namespace, so a kernel user-namespace or mount vulnerability is more exposed from that container than from the other, fully confined, machine containers. It is never privileged and reaches nothing beyond the machine network and the egress proxy.
 - Agent-class containers (attempts, checks, previews, custom tools, approved commands and assistant processes) always run with sudo, and with sudo allowed (opt-in, `allow_sudo`) so does the developer terminal: Docker's default capabilities minus `NET_RAW`, a writable root filesystem and no `no-new-privileges`. They are never privileged or given `NET_ADMIN`/`SYS_ADMIN`, and egress still goes through the proxy, but root in a container exposes more kernel surface (and anything readable inside the container regardless of file ownership) than the confined default. A prompt-injected agent can therefore install tools and change its container's system files, including the Claude Code managed settings and hooks, for the rest of that run (see [Sudo in machines](#sudo-in-machines)).
 - Compose support for checks is a constrained subset run by the manager, not `docker compose`. Builds, mounts, privileges, host networking and published ports are rejected, because arbitrary untrusted Compose execution needs an isolated Docker daemon. Image pulls run on the host daemon, outside the egress proxy, so `DEV_MACHINE_COMPOSE_IMAGES` restricts them to official Docker Hub images by default.
-- The default model server's key is delivered into every developer container, and a run's server key into its agent container, so any member who can create a machine can read it from a terminal or have an agent reveal it. The API never returns it, but treat model server keys as shared with those members (SECURITY_AUDIT.md KS-08).
-- A task preview runs in its own container without the developer container's secrets or sign-ins, but, like every agent attempt and check, it shares the machine's workspace volume and private network. It can therefore change files a person later runs in the terminal, and reach the machine's other containers on that network, where the terminal listens without the gateway's authentication (SECURITY_AUDIT.md KS-17). A preview has the isolation of an agent attempt, not more. Review agent changes before running them yourself (SECURITY_AUDIT.md KS-24).
+- The default model server's key is delivered into every developer container, and a run's server key into its execution environment, so any member who can create a machine can read it from a terminal or have an agent reveal it. The API never returns it, but treat model server keys as shared with those members (SECURITY_AUDIT.md KS-08).
+- A task preview runs in its own container without the developer container's secrets or sign-ins, but, like every agent attempt and check, it shares the machine's workspace volume and private network. It can therefore change files a person later runs in the terminal, and reach the machine's other containers on that network, where the terminal listens without the gateway's authentication (SECURITY_AUDIT.md KS-17). A preview shares files on the volume, including the scratch directories of concurrent attempts. Review agent changes before running them yourself (SECURITY_AUDIT.md KS-24).
 - Provider adapters can construct interactive invocations, but agent tasks queue autonomous agent runs and no interactive-agent attach endpoint is exposed. Direct interactive use of the built-in CLIs is available through Kuayle's native xterm terminal; ttyd's web page is not exposed.
 - Workspace hard quotas require Docker local-volume project-quota support; the manager intentionally fails startup rather than run machines with an unbounded workspace.
 - A separate registrable domain provides browser site isolation by default. Personal/trusted installations can explicitly opt into same-site machines with host-prefixed app cookies and exact-origin mutation/WebSocket checks. This reduces defense in depth and logs a startup warning. Localhost development remains exempt.

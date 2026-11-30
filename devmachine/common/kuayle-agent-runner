@@ -4,7 +4,9 @@ set -eu
 KUAYLE_START_COMMON=${KUAYLE_START_COMMON:-/usr/local/lib/kuayle/start-common.sh}
 . "$KUAYLE_START_COMMON"
 
-load_scoped_secrets
+if [ "${KUAYLE_EXEC_SECRETS:-}" != environment ]; then
+  load_scoped_secrets
+fi
 configure_codex_model
 configure_docker_client
 link_codex_packages

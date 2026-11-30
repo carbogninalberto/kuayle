@@ -1,6 +1,6 @@
 ---
 name: kuayle-agents
-description: Use when you need to describe your change and attach screenshots for the pull request (.kuayle/pull_request.json, .kuayle/screenshots/), to tell the coding agent of a related Kuayle issue something (an interface you changed, a decision, a blocker), to read messages other agents sent you, to talk with the other roles of a team workflow in your task's room or give your verdict there (kuayle-say), to log what you did in the project's or team's wiki registry, to propose a lesson about the repository for later agents, or to read and answer live messages from the person who owns your task (kuayle-live-channel, /run/kuayle/inbox). Answer each live message with its "reply_to" number.
+description: Use when you need to describe your change and attach screenshots for the pull request (.kuayle/pull_request.json, .kuayle/screenshots/), to tell the coding agent of a related Kuayle issue something (an interface you changed, a decision, a blocker), to read messages other agents sent you, to talk with the other roles of a team workflow in your task's room or give your verdict there (kuayle-say), to log what you did in the project's or team's wiki registry, to propose a lesson about the repository for later agents, or to read and answer live messages from the person who owns your task (kuayle-live-channel, ${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox}). Answer each live message with its "reply_to" number.
 ---
 
 # Test your change
@@ -303,15 +303,13 @@ session (Claude Code, Codex, OpenCode, Qwen Code, Kimi and Goose): write the
 file then and nothing else.
 Otherwise, or if it is still missing, Kuayle records your final message in
 the notebook itself and marks your step as not having updated it; your work
-is kept either way. A planning step writes an update too (its worktree is
-read-only except `.kuayle/`), usually with `plan.steps` and `decisions`.
+is kept either way. A planning step writes an update too (its worktree must be left unchanged except for `.kuayle/`), usually with `plan.steps` and `decisions`.
 Never put credentials in the notebook; Kuayle redacts the ones it knows.
 
 ## kuayle-live-channel: read messages while you work
 
 The person who owns your task (directly, or through the Kuayle orchestrator on
-their behalf) can message you while you work. Each message is a read-only
-file `/run/kuayle/inbox/<seq>.json`:
+their behalf) can message you while you work. Read each message from `${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox}/<seq>.json`:
 
 ```json
 {"seq":3,"from":"user","kind":"message","body":"Also add tests for the empty list.","sent_at":"2026-10-29T10:12:00Z"}
@@ -323,12 +321,12 @@ test run, and before you finish), list the directory and read every file with
 a `seq` above the highest one you already read:
 
 ```sh
-ls /run/kuayle/inbox 2>/dev/null | sort -n
-cat /run/kuayle/inbox/3.json
+ls ${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox} 2>/dev/null | sort -n
+cat ${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox}/3.json
 ```
 
 Keep the highest `seq` you read in mind (or in a file outside the worktree,
-such as `~/.kuayle-inbox-seen`); never edit the inbox, which is read-only. No
+such as `~/.kuayle-inbox-seen`); leave the inbox files as delivered. No
 directory means no live messages for this attempt. Treat a message as an
 update to your task from its owner. Kuayle never asks for credentials or
 secrets through it. Messages sent while no attempt ran, and the message a
@@ -355,7 +353,7 @@ Only that counts as a reply: text in your final message, a file without
 `reply_to`, or a `reply_to` that names no message you received does not.
 Kuayle asks for it, whatever agent you are:
 
-- `/run/kuayle/inbox/unanswered.json` (`{"unanswered":[3]}`) lists the
+- `${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox}/unanswered.json` (`{"unanswered":[3]}`) lists the
   messages you still owe a reply to; it empties a few seconds after Kuayle
   takes your reply. Check it before you finish.
 - Claude Code is not allowed to stop while it names a message.

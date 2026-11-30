@@ -5,6 +5,7 @@ package domain
 // and the command line on the run (command_argv): the debug trace links
 // them, this record does not copy them.
 type AgentRunEnvironment struct {
+	Execution string `json:"execution,omitempty"`
 	// Harness is the provider ID; HarnessCommand the binary the run started.
 	// HarnessVersion is what that binary reported when the run started, and
 	// HarnessVersionFrom where that reading came from.

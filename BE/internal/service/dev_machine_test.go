@@ -211,6 +211,7 @@ func TestCreateAgentRunPointsCodexAtTheModelServer(t *testing.T) {
 	require.Contains(t, argv, `model_providers.kuayle.base_url="https://api.deepseek.com"`)
 	require.Contains(t, argv, `model_reasoning_effort="none"`)
 	require.JSONEq(t, `{}`, string(run.CommandEnvironment))
+	require.Equal(t, "machine", run.Execution)
 	require.Equal(t, "deepseek-v4-pro", run.Model)
 	require.Equal(t, "off", run.Thinking)
 	require.Equal(t, store.modelServers[0].ID, *run.ModelServerID)

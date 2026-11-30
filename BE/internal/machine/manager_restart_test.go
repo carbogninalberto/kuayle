@@ -119,6 +119,7 @@ func fakeAgentDaemon(inspect func(*http.Request) (string, int), creates *atomic.
 func TestRunAgentReportsAContainerThatIsGone(t *testing.T) {
 	now := time.Now()
 	machine, run := testAgentRunFixture(&now)
+	run.Execution = "container"
 	var creates atomic.Int32
 	server := fakeAgentDaemon(func(*http.Request) (string, int) {
 		return "", http.StatusNotFound
@@ -150,6 +151,20 @@ func TestRunAgentCreatesARunThatNeverStarted(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrAgentContainerGone)
 	require.Positive(t, creates.Load(), "an attempt that never started is created")
+}
+
+func TestCustomAgentUsesItsContainer(t *testing.T) {
+	machine, run := testAgentRunFixture(nil)
+	run.Execution = "container"
+	var creates atomic.Int32
+	server := fakeAgentDaemon(func(*http.Request) (string, int) { return "", http.StatusNotFound }, &creates)
+	defer server.Close()
+	docker, err := client.New(client.WithHost(server.URL), client.WithAPIVersion("1.52"))
+	require.NoError(t, err)
+	defer docker.Close()
+	_, err = (&DockerRuntime{client: docker}).RunAgent(context.Background(), machine, run, &domain.DevMachineAgentProvider{IsCustom: true, ImageRef: "custom:fixture"}, nil, nil, nil)
+	require.Error(t, err)
+	require.Positive(t, creates.Load())
 }
 
 // A manager that finds an already exited container marks the execution as one

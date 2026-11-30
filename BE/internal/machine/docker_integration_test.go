@@ -30,8 +30,8 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 	gatewayName := "kuayle-integration-gateway-" + routingKey
 	headlessImage := integrationImage("KUAYLE_TEST_HEADLESS_IMAGE", "kuayle/dev-machine-headless:0.1.0")
 	runtime, err := NewDockerRuntime(DockerConfig{
-		GatewayContainerName: gatewayName,
-		EgressDenylist:       "169.254.169.254,metadata.google.internal",
+		GatewayContainerName: gatewayName, DiskQuotaMode: os.Getenv("KUAYLE_TEST_DISK_QUOTA_MODE"),
+		EgressDenylist: "169.254.169.254,metadata.google.internal",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = runtime.client.Close() })
@@ -52,7 +52,8 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 		_, _ = runtime.client.ContainerRemove(context.Background(), gateway.ID, client.ContainerRemoveOptions{Force: true})
 	})
 
-	machine := &domain.DevMachine{
+	owner := uuid.New()
+	machine := &domain.DevMachine{CreatedByUserID: &owner, AgentTerminal: true,
 		ID: uuid.New(), WorkspaceID: uuid.New(), RoutingKey: routingKey,
 		Status:    domain.DevMachineStatusQueued,
 		CPUMillis: 4000, MemoryMB: 4096, DiskGB: 20, PidsLimit: 1024,
@@ -68,7 +69,11 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	volumeInspection, err := runtime.client.VolumeInspect(ctx, volumeName, client.VolumeInspectOptions{})
 	require.NoError(t, err)
-	require.Equal(t, "21474836480", volumeInspection.Volume.Options["size"])
+	if runtime.config.DiskQuotaMode == "monitored" {
+		require.Equal(t, "monitored", volumeInspection.Volume.Labels[workspaceQuotaModeLabel])
+	} else {
+		require.Equal(t, "21474836480", volumeInspection.Volume.Options["size"])
+	}
 	require.Equal(t, "21474836480", volumeInspection.Volume.Labels[workspaceQuotaLabel])
 	machine.Status = domain.DevMachineStatusRunning
 	machine.DockerNetworkName = &networkName
@@ -95,10 +100,15 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 		inspection, err := runtime.client.ContainerInspect(ctx, *service.ContainerID, client.ContainerInspectOptions{})
 		require.NoError(t, err)
 		require.Equal(t, "1000:1000", inspection.Container.Config.User)
-		require.True(t, inspection.Container.HostConfig.ReadonlyRootfs)
+		require.Equal(t, service.ServiceType == "egress", inspection.Container.HostConfig.ReadonlyRootfs)
 		require.False(t, inspection.Container.HostConfig.Privileged)
-		require.Contains(t, inspection.Container.HostConfig.CapDrop, "ALL")
-		require.Contains(t, inspection.Container.HostConfig.SecurityOpt, "no-new-privileges=true")
+		if service.ServiceType == "egress" {
+			require.Contains(t, inspection.Container.HostConfig.CapDrop, "ALL")
+			require.Contains(t, inspection.Container.HostConfig.SecurityOpt, "no-new-privileges=true")
+		} else {
+			require.NotContains(t, inspection.Container.HostConfig.SecurityOpt, "no-new-privileges=true")
+			require.Contains(t, inspection.Container.HostConfig.CapDrop, "CAP_NET_RAW")
+		}
 		require.Empty(t, inspection.Container.HostConfig.PortBindings)
 		require.NotZero(t, inspection.Container.HostConfig.Memory)
 		require.NotZero(t, inspection.Container.HostConfig.NanoCPUs)
@@ -157,6 +167,7 @@ func TestDockerRuntimeLifecycle(t *testing.T) {
 		requireContainerRunning(t, ctx, runtime, service.ServiceKey, *service.ContainerID)
 	}
 
+	requireConcurrentMachineAgents(t, ctx, runtime, machine, services)
 	requirePreviewRunsOutsideTheDeveloperContainer(t, ctx, runtime, machine, services, gateway.ID)
 
 	command, err := json.Marshal([]string{"git", "config", "--global", "--get", "credential.helper"})
@@ -391,4 +402,83 @@ exec python3 -m http.server "$PORT" --bind "$HOST"`}
 	_, err = runtime.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	require.True(t, errdefs.IsNotFound(err), "a stopping machine takes its previews with it")
 	requireContainerRunning(t, ctx, runtime, "terminal", developer)
+}
+
+// Exercise the normal run, replay and cancel entry points against the real
+// daemon. Keep both agents behind gates so overlap is deterministic.
+func requireConcurrentMachineAgents(t *testing.T, ctx context.Context, r *DockerRuntime, m *domain.DevMachine, services []domain.DevMachineService) {
+	t.Helper()
+	terminal := developerContainerID(services)
+	count := func() int {
+		rows, err := r.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", "com.kuayle.machine-id="+m.ID.String())})
+		require.NoError(t, err)
+		return len(rows.Items)
+	}
+	baseline := count()
+	type result struct {
+		exec *AgentExecution
+		err  error
+	}
+	type attempt struct {
+		run  *domain.DevMachineAgentRun
+		done chan result
+	}
+	start := func() attempt {
+		id, taskID := uuid.New(), uuid.New()
+		checkout := &domain.DevMachineCheckout{ID: uuid.New(), WorkspaceID: m.WorkspaceID, MachineID: m.ID, ScopeKey: taskID.String(), WorkspacePath: "/workspace/tasks/integration-" + taskID.String()}
+		_, err := r.execOutput(ctx, terminal, []string{"mkdir", "-p", checkout.WorkspacePath})
+		require.NoError(t, err)
+		argv, err := json.Marshal([]string{"sh", "-ec", `test "$PWD" = "$CHECKOUT"; test "$(id -u)" = 1000; test "$(sudo -n id -u)" = 0; test "$CREDENTIAL" = "$KUAYLE_AGENT_RUN_ID"; echo "$CREDENTIAL"; cat "$KUAYLE_LIVE_INBOX/1.json"; sudo -n mkdir -p "$HOME/root-owned"; sudo -n chmod 700 "$HOME/root-owned"; touch "$HOME/ready"; while test ! -f "$HOME/go"; do sleep .1; done; echo finished`})
+		require.NoError(t, err)
+		run := &domain.DevMachineAgentRun{ID: id, TaskID: &taskID, CheckoutID: &checkout.ID, MachineID: m.ID, WorkspaceID: m.WorkspaceID, RequestedByUserID: m.CreatedByUserID, Mode: "autonomous", Execution: "machine", CommandArgv: argv}
+		done := make(chan result, 1)
+		go func() {
+			e, err := r.RunAgent(ctx, m, run, &domain.DevMachineAgentProvider{}, checkout, map[string]string{"CREDENTIAL": id.String(), "CHECKOUT": checkout.WorkspacePath}, &AgentObserver{PrepareInbox: func(ctx context.Context) error {
+				return r.WriteLiveInbox(ctx, m, run, []domain.AgentLiveInboxFile{{Name: "1.json", Data: []byte(id.String() + " inbox\n")}})
+			}})
+			done <- result{e, err}
+		}()
+		return attempt{run, done}
+	}
+	for _, cancelOne := range []bool{false, true} {
+		first, second := start(), start()
+		for _, a := range []attempt{first, second} {
+			require.Eventually(t, func() bool {
+				_, err := r.execOutput(ctx, terminal, []string{"test", "-f", machineAgentPhase(a.run) + "/home/ready"})
+				return err == nil
+			}, 15*time.Second, 100*time.Millisecond)
+		}
+		require.Equal(t, baseline, count())
+		if cancelOne {
+			require.NoError(t, r.CancelAgent(ctx, first.run))
+		}
+		for i, a := range []attempt{first, second} {
+			if !cancelOne || i == 1 {
+				_, err := r.execOutput(ctx, terminal, []string{"touch", machineAgentPhase(a.run) + "/home/go"})
+				require.NoError(t, err)
+			}
+			select {
+			case got := <-a.done:
+				require.NoError(t, got.err)
+				if cancelOne && i == 0 {
+					require.NotZero(t, got.exec.ExitCode)
+				} else {
+					require.Zero(t, got.exec.ExitCode)
+					require.Contains(t, got.exec.Stdout, a.run.ID.String()+" inbox")
+					require.Contains(t, got.exec.Stdout, "finished")
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		require.Equal(t, baseline, count(), "including stopped containers and inbox writers")
+		for _, a := range []attempt{first, second} {
+			journals, err := r.MachineJournals(ctx, terminal)
+			require.NoError(t, err)
+			require.Contains(t, journals, a.run.ID)
+			require.NoError(t, r.RemoveMachineJournal(ctx, terminal, a.run.ID))
+			_, err = r.execOutput(ctx, terminal, []string{"test", "!", "-e", domain.MachineAgentRunDir(a.run.ID)})
+			require.NoError(t, err)
+		}
+	}
 }

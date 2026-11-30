@@ -87,7 +87,7 @@ func (f machineShareFixture) workingTask(t *testing.T, machine uuid.UUID) uuid.U
 func (f machineShareFixture) runningMachine(t *testing.T, activity string) uuid.UUID {
 	t.Helper()
 	id := f.insertMachine(t, domain.DevMachineStatusRunning, domain.DevMachineStatusRunning)
-	f.exec(t, `UPDATE dev_machines SET last_activity_at=now()-$2::interval WHERE id=$1`, id, activity)
+	f.exec(t, `UPDATE dev_machines SET agent_terminal=true,last_activity_at=now()-$2::interval WHERE id=$1`, id, activity)
 	return id
 }
 
@@ -249,8 +249,8 @@ func (f machineShareFixture) reservedTaskMachine(t *testing.T, task domain.Agent
 	f.exec(t, `INSERT INTO dev_machines
 		(id,workspace_id,created_by_user_id,routing_key,name,status,desired_status,generation,
 		 repo_url,repo_provider,repo_owner,repo_name,base_branch,working_branch,
-		 machine_size,cpu_millis,memory_mb,disk_gb,started_at)
-		VALUES($1,$2,$3,$4,$5,$6,'running',1,'','github','','','','','small',1000,2048,20,$7)`,
+		 machine_size,cpu_millis,memory_mb,disk_gb,started_at,agent_terminal)
+		VALUES($1,$2,$3,$4,$5,$6,'running',1,'','github','','','','','small',1000,2048,20,$7,true)`,
 		task.ReservedMachineID, f.workspaceID, f.userID, suffix[:16], "task-"+suffix, status, startedAt)
 	f.exec(t, `UPDATE agent_tasks SET machine_id=$2 WHERE id=$1`, task.ID, task.ReservedMachineID)
 	return task.ReservedMachineID
@@ -632,4 +632,43 @@ func TestOperationsOfSharedMachineTasksAreLeasedTogether(t *testing.T) {
 	require.Equal(t, []uuid.UUID{attempt}, lease())
 	insert("start_preview", nil, nil)
 	require.Empty(t, lease(), "other machine work waits while attempts run")
+}
+
+func TestReservationNeverRetainsAnotherCreatorsMachine(t *testing.T) {
+	f := newMachineShareFixture(t)
+	task := f.preparingTask(t)
+	foreign := f.runningMachine(t, "1 minute")
+	other := uuid.New()
+	f.exec(t, "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,'Other','test')", other, other.String()+"@example.test")
+	f.exec(t, "INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'member')", f.workspaceID, other)
+	f.exec(t, "UPDATE dev_machines SET created_by_user_id=$2 WHERE id=$1", foreign, other)
+	own := f.runningMachine(t, "1 hour")
+	f.exec(t, "UPDATE agent_tasks SET machine_id=$2 WHERE id=$1", task.ID, foreign)
+	for _, backend := range []string{"machine", "container"} {
+		run, op := taskRun(task, foreign)
+		run.Execution = backend
+		require.ErrorIs(t, f.repository.CreateAgentRun(domain.WithTaskExecution(f.ctx, task), run, op), ErrAgentTaskUnauthorized)
+	}
+	for _, retained := range []any{nil, foreign} {
+		f.exec(t, "UPDATE agent_tasks SET machine_id=$2 WHERE id=$1", task.ID, retained)
+		placed, err := f.repo.ReserveMachine(f.ctx, task, uuid.New())
+		require.NoError(t, err)
+		require.Equal(t, own, placed.MachineID)
+	}
+	tx, err := f.db.BeginTxx(f.ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	root := task
+	root.MachineID = &own
+	task.MachineID = &foreign
+	slot, err := memberSlot(f.ctx, tx, root, "reviewer", &task, 0)
+	require.NoError(t, err)
+	require.Equal(t, own, slot)
+	task.CreatorID = other
+	_, err = memberSlot(f.ctx, tx, root, "reviewer", &task, 0)
+	require.ErrorIs(t, err, ErrAgentTaskUnauthorized)
+	task.CreatorID = root.CreatorID
+	root.MachineID = &foreign
+	_, err = memberSlot(f.ctx, tx, root, "reviewer", &task, 0)
+	require.ErrorIs(t, err, ErrNoTaskSlot)
 }

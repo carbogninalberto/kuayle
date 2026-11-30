@@ -22,10 +22,7 @@ import (
 // waited longer on its room waits for the same machine.
 var ErrNoTaskSlot = errors.New("the turn waits for a free task slot on its machine")
 
-// memberSlot is the machine whose task slot a member's turn takes: its
-// task's machine, or for a first turn (or a machine gone since) the root
-// task's; uuid.Nil when neither is live, and the turn's placement picks one
-// (ReserveMachine). It holds the workspace lock that placement and attempts
+// memberSlot takes a slot only on the root task's own machine. It holds the workspace lock that placement and attempts
 // take (ReserveMachine, CreateAgentRun) until the caller's transaction ends,
 // so two ticks cannot both take the last slot. The turn waits
 // (ErrNoTaskSlot) while the machine's slots are all taken, or while a turn
@@ -37,15 +34,12 @@ func memberSlot(ctx context.Context, tx *sqlx.Tx, root domain.AgentTask, role st
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, root.WorkspaceID); err != nil {
 		return uuid.Nil, err
 	}
-	var own, self, rootMachine any
-	if root.MachineID != nil {
-		rootMachine = *root.MachineID
-	}
+	var self any
 	if task != nil {
-		self = task.ID
-		if task.MachineID != nil {
-			own = *task.MachineID
+		if task.WorkspaceID != root.WorkspaceID || task.CreatorID != root.CreatorID {
+			return uuid.Nil, ErrAgentTaskUnauthorized
 		}
+		self = task.ID
 	}
 	var slot struct {
 		ID    uuid.UUID `db:"id"`
@@ -56,10 +50,10 @@ func memberSlot(ctx context.Context, tx *sqlx.Tx, root domain.AgentTask, role st
   AND `+holdsTaskSlot("t")+`) AS tasks,
  COALESCE(`+taskSlotLimit+`,$5) AS slots
  FROM dev_machines m LEFT JOIN dev_machine_workspace_policies policy ON policy.workspace_id=m.workspace_id
- WHERE m.workspace_id=$1 AND m.id IN ($2,$3) AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
- ORDER BY m.id IS NOT DISTINCT FROM $2::uuid DESC LIMIT 1`, root.WorkspaceID, own, rootMachine, self, domain.DefaultTaskMachineMaxTasks)
+ WHERE m.workspace_id=$1 AND m.id=$2 AND m.created_by_user_id=$3 AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
+ `, root.WorkspaceID, root.MachineID, root.CreatorID, self, domain.DefaultTaskMachineMaxTasks)
 	if errors.Is(err, sql.ErrNoRows) {
-		return uuid.Nil, nil
+		return uuid.Nil, ErrNoTaskSlot
 	}
 	if err != nil {
 		return uuid.Nil, err
@@ -74,7 +68,7 @@ func memberSlot(ctx context.Context, tx *sqlx.Tx, root domain.AgentTask, role st
  LEFT JOIN agent_tasks wt ON wt.id=w.member_task_id AND wt.workspace_id=r.workspace_id
  WHERE r.workspace_id=$1 AND r.pipeline AND r.state='awaiting_review' AND r.workflow_paused_at IS NULL AND r.id<>$2
  AND (wt.id IS NULL OR (wt.state IN ('blocked','failed','cancelled') AND wt.usage_limit_message IS NULL))
- AND COALESCE(wt.machine_id,r.machine_id)=$3
+ AND r.machine_id=$3
  AND (COALESCE(`+oldestUnreadSQL("r.id", "q.role", "COALESCE(w.last_read_seq,0)")+`,'infinity'),r.id,q.role)
   < (COALESCE(`+oldestUnreadSQL("$2", "$4", "$5")+`,'infinity'),$2::uuid,$4::text))`,
 		root.WorkspaceID, root.ID, slot.ID, role, read); err != nil {

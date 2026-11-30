@@ -18,7 +18,7 @@ import (
 func TestPromptMessagesAreNumberedAndAskForAReply(t *testing.T) {
 	sent := time.Date(2026, 11, 11, 9, 30, 0, 0, time.UTC)
 	three, four := int64(3), int64(4)
-	prompt := withLiveMessages("Implement", []domain.AgentLiveMessage{
+	prompt := withLiveMessages("Implement", domain.AgentLiveInboxPath, []domain.AgentLiveMessage{
 		{Seq: &three, Sender: domain.AgentLiveSenderUser, Body: "Keep the v1 route", CreatedAt: sent, Deliveries: 2},
 		{Seq: &four, Sender: domain.AgentLiveSenderUser, Body: "Use the shared client", CreatedAt: sent, Deliveries: 1},
 	})
@@ -31,7 +31,7 @@ func TestPromptMessagesAreNumberedAndAskForAReply(t *testing.T) {
 	require.Equal(t, 1, strings.Count(prompt, "needs your reply"), "the rule is said once")
 	require.Less(t, strings.Index(prompt, "Use the shared client"), strings.Index(prompt, "reply_to"), "the rule follows the messages")
 
-	line := withLiveChannel("Implement")
+	line := withLiveChannel("Implement", domain.AgentLiveInboxPath)
 	require.Contains(t, line, `"reply_to":<its seq>`)
 	require.Contains(t, line, "Kuayle asks again for one you leave out")
 }

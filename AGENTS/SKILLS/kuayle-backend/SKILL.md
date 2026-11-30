@@ -83,8 +83,7 @@ with that passkey. Test ceremonies with the software authenticator in
 For task/runtime work, follow the [agent task contract](../../../BE/docs/agent-tasks.md).
 Keep the [machine-agent instructions](../../../devmachine/common/kuayle-agents.md)
 consistent with the turn prompts and publication contract. Preserve native task
-ownership, pre-dispatch encrypted credential snapshots, atomic log/activity
-persistence and physical cancellation checks.
+ownership, encrypted credential snapshots, atomic log/activity persistence and physical cancellation. Built-in attempts use the [machine exec wrapper](../../../devmachine/common/kuayle-machine-agent). Preserve its once-only phase claim and exit/log replay across manager handover. Custom and historical runs keep the container backend.
 
 For periodic delegation, follow the [automation worker and replay contract](../../../BE/docs/agent-tasks.md#automations).
 Workflows are pipelines. Tasks without a pinned version use the Standard lifecycle.

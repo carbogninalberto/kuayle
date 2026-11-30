@@ -109,9 +109,7 @@ func (m *Manager) machineRedactions(ctx context.Context, machine *domain.DevMach
 		if err != nil {
 			return nil, err
 		}
-		for _, value := range snapshot.Redactions {
-			values = append(values, value)
-		}
+		values = append(values, snapshot.RedactionValues()...)
 	}
 	return values, nil
 }

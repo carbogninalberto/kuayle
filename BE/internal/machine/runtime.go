@@ -40,6 +40,8 @@ type AgentObserver struct {
 	Output       AgentOutput
 	// PlainOutput requests command bytes without Docker timestamps.
 	PlainOutput bool
+	// ReattachOnly follows a previously claimed exec phase without starting user code.
+	ReattachOnly bool
 	// Detach, when closed, makes the runtime stop following a running agent
 	// attempt without stopping it: it returns ErrAgentDetached and the
 	// container keeps running, for the next machine manager to re-adopt.

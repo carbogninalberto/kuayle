@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/agent"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	cryptoutil "github.com/kuayle/kuayle-backend/pkg/crypto"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -41,15 +43,14 @@ import (
 //     run past its limit is killed and marked as timed out), skipped when
 //     less than closingMinimum would be left; one short prompt
 //     (domain.ClosingPrompt);
-//   - contained: it is a second container of the same run, named
-//     "...-agent-<run>-closing", under the run's sandbox, mounts and
+//   - contained: it is a second exec phase or dedicated container under
+//     the same run and
 //     authorization, without the live inbox. Its output is not the
 //     attempt's: summary and logs stay those of the work, except for a
 //     rewritten plan that fits. What its harness reported it spent is
 //     added to the run's usage;
-//   - cleaned up: that container is removed by its exact name on every
-//     path out, and one found left over by a crash is removed, not re-run.
-//     The attempt's own container is never touched from here;
+//   - recovery: a claimed exec replays its closing journal. A legacy closing
+//     container is removed by its exact name. Neither path repeats the ask;
 //   - handed over: a stopping manager starts no continuation; it hands the
 //     operation over before taking the mark, so the next manager asks.
 
@@ -191,12 +192,13 @@ func (m *Manager) settleClosing(ctx context.Context, attempt closingAttempt, sta
 	if verdict := m.verdictAsk(ctx, run, collected, state); verdict != nil {
 		asks = append(asks, *verdict)
 	}
-	if len(asks) == 0 && run.ClosingAskedAt != nil {
+	resume := run.Execution == "machine" && run.ClosingAskedAt != nil
+	if len(asks) == 0 && run.ClosingAskedAt != nil && !resume {
 		// Asked before a crash, and by now nothing is missing: what the
 		// crash left is removed here, since nothing will be asked.
 		m.removeClosingContainer(ctx, attempt)
 	}
-	if len(asks) > 0 {
+	if len(asks) > 0 || resume {
 		ran, reply, err := m.askToClose(ctx, attempt, asks)
 		if err != nil {
 			return settled, err
@@ -264,7 +266,7 @@ func (m *Manager) verdictAsk(ctx context.Context, run *domain.DevMachineAgentRun
 
 // closingStore keeps the continuation to once per attempt and records it.
 type closingStore interface {
-	MarkClosingAsked(ctx context.Context, runID uuid.UUID) (bool, error)
+	MarkClosingAsked(ctx context.Context, runID uuid.UUID, snapshot string) (bool, error)
 	RecordClosingSeconds(ctx context.Context, runID uuid.UUID, seconds int) error
 }
 
@@ -285,7 +287,7 @@ func (m *Manager) askToClose(ctx context.Context, attempt closingAttempt, asks [
 	run := attempt.run
 	store, ok := m.store.(closingStore)
 	prompt := domain.ClosingPrompt(asks)
-	if !ok || prompt == "" || run.Mode == "interactive" || len(run.ClosingContinuation) == 0 || attempt.secrets == nil {
+	if !ok || (prompt == "" && run.ClosingAskedAt == nil) || run.Mode == "interactive" || len(run.ClosingContinuation) == 0 || attempt.secrets == nil {
 		return false, closingReply{}, nil
 	}
 	current, err := m.store.GetAgentRunInternal(ctx, run.ID)
@@ -309,47 +311,79 @@ func (m *Manager) askToClose(ctx context.Context, attempt closingAttempt, asks [
 	if err != nil || !session || !prompted {
 		return false, closingReply{}, nil
 	}
-	// The sign-in the attempt may have refreshed is read again, so the
-	// continuation never presents a rotated credential.
-	environment := make(map[string]string, len(attempt.secrets.Environment))
-	for name, value := range attempt.secrets.Environment {
-		environment[name] = value
+	// A machine phase that has already been marked may only replay its journal.
+	marked := current.ClosingAskedAt
+	if marked == nil {
+		marked = run.ClosingAskedAt
 	}
-	used := environment[signInSecretNames[run.ProviderID]]
-	if used != "" {
-		if err := m.agentSignInSecrets(ctx, run, environment, map[string]string{}); err != nil {
-			return false, closingReply{}, nil
-		}
-		used = environment[signInSecretNames[run.ProviderID]]
-	}
-	// Whatever happens next, no continuation container outlives this call.
-	remove := func() { m.removeClosingContainer(ctx, attempt) }
-	// An attempt already asked (a continuation ran, or was running when the
-	// manager stopped) is not asked again, whatever time is left: what it
-	// left is removed.
-	if run.ClosingAskedAt != nil || current.ClosingAskedAt != nil {
-		remove()
+	resume := marked != nil && run.Execution == "machine"
+	if marked != nil && !resume {
+		m.removeClosingContainer(ctx, attempt)
 		return false, closingReply{}, nil
 	}
-	// Never past the attempt's own time limit, and not at all with too
-	// little of it left: decided before the attempt is marked as asked.
 	end, enough := closingEnd(attempt.deadline)
+	if resume {
+		if original := marked.Add(closingTimeout); original.Before(end) {
+			end = original
+		}
+		if !end.After(time.Now()) {
+			// Enforce the original deadline even when no manager was online.
+			// Once stopped, the phase still has to drain both logs or report
+			// its missing receipt. ReattachOnly can never launch the command.
+			m.removeClosingContainer(ctx, attempt)
+			end = time.Now().Add(30 * time.Second)
+		}
+		enough = true
+	}
 	if !enough {
 		return false, closingReply{}, nil
 	}
-	// A stopping manager starts no continuation and takes no mark: the next
-	// manager re-adopts the attempt and asks.
 	if m.shuttingDown() {
 		return false, closingReply{}, errManagerShutdown
 	}
-	// Once per attempt: the mark is taken before the container starts. A
-	// mark already taken means a continuation ran, or was running when the
-	// manager stopped: what it left is removed, and it is not run again.
-	if first, err := store.MarkClosingAsked(ctx, run.ID); err != nil || !first {
-		remove()
-		return false, closingReply{}, nil
+
+	environment := maps.Clone(attempt.secrets.Environment)
+	redactions := maps.Clone(attempt.secrets.Redactions)
+	// The same values must be redacted if the manager replays a closing
+	// reply after a sign-in rotated again. Keep the main phase's original
+	// environment and redactions unchanged in its sealed snapshot.
+	refreshed := attempt.secrets.ClosingCredentials
+	var sealed string
+	if !resume && environment[signInSecretNames[run.ProviderID]] != "" {
+		refreshed = map[string]string{}
+		if err := m.agentSignInSecrets(ctx, run, environment, refreshed); err != nil {
+			return false, closingReply{}, nil
+		}
+		if run.Execution == "machine" {
+			snapshot := *attempt.secrets
+			snapshot.ClosingCredentials = refreshed
+			raw, err := json.Marshal(snapshot)
+			if err != nil {
+				return false, closingReply{}, err
+			}
+			sealed, err = cryptoutil.Encrypt(string(raw), m.encryptionKey)
+			if err != nil {
+				return false, closingReply{}, err
+			}
+		}
 	}
-	defer remove()
+	for name, value := range refreshed {
+		environment[name] = value
+		redactions["closing:"+name] = value
+	}
+	used := environment[signInSecretNames[run.ProviderID]]
+	if !resume {
+		first, err := store.MarkClosingAsked(ctx, run.ID, sealed)
+		if err != nil {
+			return false, closingReply{}, err
+		}
+		if !first {
+			return false, closingReply{}, nil
+		}
+	}
+	if run.Execution != "machine" {
+		defer m.removeClosingContainer(ctx, attempt)
+	}
 	continuation := *run
 	continuation.CommandArgv, continuation.ContainerSuffix = command, closingSuffix
 	askCtx, cancel := context.WithDeadline(ctx, end)
@@ -357,20 +391,34 @@ func (m *Manager) askToClose(ctx context.Context, attempt closingAttempt, asks [
 	// hands on is redacted the same way: a secret that reached the
 	// continuation must not reach the next agent's prompt. Nothing is
 	// persisted: the continuation's output is not the attempt's log.
-	buffer := newAgentOutputBuffer(attempt.secrets.Redactions, func(string, int64, string, string, bool) error { return nil })
+	buffer := newAgentOutputBuffer(redactions, func(string, int64, string, string, bool) error { return nil })
 	answered := slices.ContainsFunc(asks, func(ask domain.ClosingAsk) bool { return ask.Reply })
 	reply := closingReply{}
 	observer := &AgentObserver{
 		Authorize: func() error { return m.store.AuthorizeAgentRun(askCtx, run.ID) },
 		Output:    buffer.WriteDocker,
 	}
+	if run.Execution == "machine" {
+		observer.Output, observer.Detach, observer.ReattachOnly = buffer.Write, m.detach, resume
+	}
 	started := time.Now()
 	_, runErr := m.runtime.RunAgent(askCtx, attempt.machine, &continuation, attempt.provider, attempt.checkout, environment, observer)
+	if errors.Is(runErr, ErrAgentDetached) {
+		cancel()
+		return false, closingReply{}, errManagerShutdown
+	}
+	if errors.Is(runErr, ErrAgentContainerGone) {
+		cancel()
+		return false, closingReply{}, runErr
+	}
 	finishErr := buffer.Finish()
 	reply.usage = agent.ParseUsage(run.ProviderID, buffer.ResultText("stdout"))
 	if answered {
 		reply.stdout, reply.stderr = buffer.ResultText("stdout"), buffer.ResultText("stderr")
 		reply.complete = finishErr == nil && !buffer.Incomplete("stdout")
+	}
+	if resume {
+		started = *marked
 	}
 	seconds := int(time.Since(started).Round(time.Second) / time.Second)
 	timedOut := errors.Is(askCtx.Err(), context.DeadlineExceeded)

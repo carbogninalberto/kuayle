@@ -213,8 +213,8 @@ func (r *DevMachineRepository) CreateBundle(
 		status, desired_status, generation, repo_url, repo_provider, repo_owner, repo_name,
 		base_branch, working_branch, machine_size, profile, cpu_millis, memory_mb, disk_gb, pids_limit,
 		labels, repository_affinity_id, last_activity_at, sudo_enabled,
-		temporary_conversation_id, temporary_expires_at
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+		temporary_conversation_id, temporary_expires_at, agent_terminal
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
 	RETURNING created_at, updated_at`
 	if err := tx.QueryRowContext(ctx, machineQuery,
 		machine.ID, machine.WorkspaceID, machine.ProjectID, machine.IssueID, machine.CreatedByUserID,
@@ -222,7 +222,7 @@ func (r *DevMachineRepository) CreateBundle(
 		machine.RepoURL, machine.RepoProvider, machine.RepoOwner, machine.RepoName, machine.BaseBranch,
 		machine.WorkingBranch, machine.MachineSize, machine.Profile, machine.CPUMillis, machine.MemoryMB, machine.DiskGB,
 		machine.PidsLimit, machine.Labels, machine.RepositoryAffinityID, machine.LastActivityAt,
-		machine.SudoEnabled, machine.TemporaryConversationID, machine.TemporaryExpiresAt,
+		machine.SudoEnabled, machine.TemporaryConversationID, machine.TemporaryExpiresAt, machine.AgentTerminal,
 	).Scan(&machine.CreatedAt, &machine.UpdatedAt); err != nil {
 		var postgresError *pgconn.PgError
 		if errors.As(err, &postgresError) && postgresError.Code == "23505" && postgresError.ConstraintName == "idx_dev_machines_workspace_name" {
@@ -1157,6 +1157,35 @@ func (r *DevMachineRepository) CreateAgentRun(ctx context.Context, run *domain.D
 	} else if err != nil {
 		return err
 	}
+	if run.TaskID != nil || run.Execution == "machine" {
+		var allowed bool
+		err := tx.GetContext(ctx, &allowed, `SELECT ($5<>'machine' OR m.agent_terminal)
+            AND m.created_by_user_id IS NOT NULL AND m.created_by_user_id IS NOT DISTINCT FROM $3
+            AND ($4::uuid IS NULL OR EXISTS(
+                SELECT 1 FROM agent_tasks t WHERE t.id=$4 AND t.creator_id=$3 AND t.workspace_id=m.workspace_id
+                AND NOT EXISTS(SELECT 1 FROM task_members member
+                    JOIN agent_tasks root ON root.id=member.task_id AND root.workspace_id=member.workspace_id
+                    WHERE member.member_task_id=t.id AND member.workspace_id=t.workspace_id
+                    AND (root.machine_id IS DISTINCT FROM m.id OR root.creator_id<>t.creator_id))))
+            FROM dev_machines m WHERE m.id=$1 AND m.workspace_id=$2`,
+			run.MachineID, run.WorkspaceID, run.RequestedByUserID, run.TaskID, run.Execution)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrAgentTaskUnauthorized
+		}
+	}
+	if run.Execution == "machine" {
+		var upgrading bool
+		if err := tx.GetContext(ctx, &upgrading, `SELECT EXISTS(SELECT 1 FROM dev_machine_services WHERE machine_id=$1 AND service_type='terminal' AND image_ref='')
+            OR EXISTS(SELECT 1 FROM dev_machine_operations WHERE machine_id=$1 AND action='update_images' AND status='leased')`, run.MachineID); err != nil {
+			return err
+		}
+		if upgrading {
+			return ErrMachineBusy
+		}
+	}
 	if status != domain.DevMachineStatusRunning || desiredStatus != domain.DevMachineStatusRunning || generation != operation.Generation {
 		return ErrMachineStateConflict
 	}
@@ -1230,14 +1259,14 @@ func (r *DevMachineRepository) CreateAgentRun(ctx context.Context, run *domain.D
 		(id, machine_id, workspace_id, issue_id, checkout_id, requested_by_user_id, provider_id, mode, status, prompt,
 		 acceptance_criteria, allowed_commands, forbidden_paths, allowed_secrets, command_argv, command_environment,
 		 model, thinking, max_runtime_seconds, push_branch, open_pull_request,task_id,native_session_id,model_server_id,session_id,profile_files,
-		 notebook_required, worktree_read_only, closing_continuation)
+		 notebook_required, worktree_read_only, closing_continuation,execution)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		 (SELECT id FROM agent_sessions WHERE task_id=$22 AND workspace_id=$3),COALESCE($25::jsonb,'[]'::jsonb),$26,$27,$28::jsonb) RETURNING created_at,session_id`,
+		 (SELECT id FROM agent_sessions WHERE task_id=$22 AND workspace_id=$3),COALESCE($25::jsonb,'[]'::jsonb),$26,$27,$28::jsonb,COALESCE(NULLIF($29,''),'container')) RETURNING created_at,session_id`,
 		run.ID, run.MachineID, run.WorkspaceID, run.IssueID, run.CheckoutID, run.RequestedByUserID, run.ProviderID,
 		run.Mode, run.Status, run.Prompt, run.AcceptanceCriteria, run.AllowedCommands, run.ForbiddenPaths,
 		run.AllowedSecrets, run.CommandArgv, run.CommandEnvironment, run.Model, run.Thinking,
 		run.MaxRuntimeSeconds, run.PushBranch, run.OpenPullRequest, run.TaskID, run.NativeSessionID, run.ModelServerID, nullJSON(run.ProfileFiles),
-		run.NotebookRequired, run.WorktreeReadOnly, nullJSON(run.ClosingContinuation),
+		run.NotebookRequired, run.WorktreeReadOnly, nullJSON(run.ClosingContinuation), run.Execution,
 	).Scan(&run.CreatedAt, &run.SessionID); err != nil {
 		return err
 	}
@@ -1473,7 +1502,8 @@ func (r *DevMachineRepository) CreateAgentOutput(ctx context.Context, chunk *dom
 	}
 	defer tx.Rollback()
 	var allowed bool
-	err = tx.GetContext(ctx, &allowed, `SELECT EXISTS(SELECT 1 FROM dev_machine_agent_runs r JOIN dev_machine_services s ON s.agent_run_id=r.id AND s.machine_id=r.machine_id
+	err = tx.GetContext(ctx, &allowed, `SELECT EXISTS(SELECT 1 FROM dev_machine_agent_runs r JOIN dev_machine_services s ON s.machine_id=r.machine_id AND s.workspace_id=r.workspace_id
+ AND (s.agent_run_id=r.id OR (r.execution='machine' AND s.service_type='terminal' AND s.agent_run_id IS NULL))
  WHERE r.id=$1 AND r.workspace_id=$2 AND r.machine_id=$3 AND s.id=$4 AND r.status IN ('queued','starting','running','waiting_input'))`, *chunk.AgentRunID, chunk.WorkspaceID, chunk.MachineID, *chunk.ServiceID)
 	if err != nil {
 		return err

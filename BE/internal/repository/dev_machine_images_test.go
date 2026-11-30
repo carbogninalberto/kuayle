@@ -66,6 +66,12 @@ func TestEnqueueImageUpdateOnlyForIdleRunningMachines(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, queued)
 
+	execMachine := fixture.insertMachine(t, domain.DevMachineStatusRunning, domain.DevMachineStatusRunning)
+	_, err = db.Exec(`INSERT INTO dev_machine_agent_runs(workspace_id,machine_id,provider_id,mode,status,prompt,command_argv,max_runtime_seconds,execution) VALUES($1,$2,'codex','autonomous','running','test','[]',60,'machine')`, ws, execMachine)
+	require.NoError(t, err)
+	busy, err = repo.MachineBusyForImageUpdate(ctx, execMachine, uuid.Nil)
+	require.NoError(t, err)
+	require.True(t, busy, "an exec with no agent service keeps its terminal busy")
 	working := fixture.insertMachine(t, domain.DevMachineStatusRunning, domain.DevMachineStatusRunning)
 	_, err = db.Exec(`INSERT INTO dev_machine_operations(machine_id,workspace_id,action,status,generation,idempotency_key)
 		VALUES($1,$2,'run_agent','leased',1,'run:1')`, working, ws)
