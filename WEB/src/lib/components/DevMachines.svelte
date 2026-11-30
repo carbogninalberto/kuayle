@@ -41,9 +41,9 @@
 				</p>
 				<h2 class="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">Agentic coding, on your own metal</h2>
 				<p class="mt-5 text-lg leading-relaxed text-muted-foreground">
-					Create an isolated multi-container environment that can combine a developer workspace, browser and on-demand
+					Create an isolated machine: one full Ubuntu image with a terminal, Playwright for exact screenshots and on-demand
 					agents. Delegate an issue from its chat or the assistant: the agent works in its own worktree, Kuayle checks
-					the result and opens a pull request. Manual IDE and terminal commits are not automatically attached to issues.
+					the result and opens a pull request. Manual terminal commits are not automatically attached to issues.
 				</p>
 				<ul class="mt-7 space-y-3.5">
 					{#each bullets as bullet (bullet)}
