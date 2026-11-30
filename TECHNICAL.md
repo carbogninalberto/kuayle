@@ -717,22 +717,10 @@ the failed step's job log (failure lines and its end, without timestamps,
 colours, other steps or the post-job clean-up), stored as the signal's bounded
 summary. The webhook keeps what it reads within its eight seconds; when that
 missed a failed check's log, a background read (60 seconds, outside the webhook
-and the task worker) completes it, and the follow-up and the workflow's CI step
-wait for it for at most three minutes. The follow-up prompt, the notebook
-finding and the CI step's detail (the next agent's `{{failing_checks}}`) carry
-the summary fenced as untrusted CI output, with the suite's link. A failed check
-run that no webhook reported, which a workflow's CI step finds in GitHub's check
-list, gets the same read (KUA-215): the step waits for it on its own record
-(`agent_task_workflow_steps.ci`, migration 175).
-
-A workflow's CI step judges the published commit once
-([workflow CI on an unchanged commit](BE/docs/agent-tasks.md#workflow-ci-on-an-unchanged-commit),
-KUA-215). It reads only the suites reported for that commit and records what it
-judged on its step. When the work comes back without a new commit, the failures
-already judged are no new result: Kuayle runs the failed GitHub Actions jobs
-again once per commit (GitHub App **Actions: Read and write**, a token with
-only that permission) and judges that run; CI that still fails pauses the
-workflow for a person instead of sending the same failure back to an agent.
+and the task worker) completes it. The follow-up prompt and notebook finding
+carry the summary fenced as untrusted CI output, with the suite's link.
+Pipelines evaluate CI on the published head and can rerun failed GitHub
+Actions jobs through the [pipeline tick](BE/docs/agent-tasks.md#pipeline-tick).
 
 Agent profiles are also members ([agents as issue assignees](BE/docs/agent-tasks.md#agents-as-issue-assignees),
 migration 142): an issue can be assigned to an agent beside people, and an agent
@@ -801,56 +789,26 @@ team. A lesson may be for one role of a team workflow (migration 209,
 and once approved it reaches only the tasks that play that role, alongside the
 lessons for every task; any other task reads only the lessons without a role.
 
-[Configurable workflows](BE/docs/agent-tasks.md#configurable-workflows)
-(migration 118) replace the fixed implement → validate → publish → review flow
-with a workspace's own state machines: agent profiles, immutable workflow
-versions validated on save, defaults per workspace, team and project, and a
-runner that drives each task's pinned version node by node under the worker's
-lease. Tasks without a pinned version run the built-in Standard workflow,
-which is the existing fixed flow.
-A paused task with a pinned workflow can [continue on a chosen step of
-another workflow](BE/docs/agent-tasks.md#continuing-on-a-chosen-workflow-step)
-with its existing checkout, branch and pull request (migration 199).
-A workflow's ship approval (an approval leading to `done` or a merge step, or,
-reached after CI passed, through agent steps to `done`) marks a draft pull
-request ready and brings a branch behind its base up to date when it is
-entered, and approving it merges the pull request through the merge gate below
-(on the approval, at the merge step after it, or at the `done` end the agent
-steps reach, which may merge their added commits once their checks pass); the
-task is done only after the merge. Accepting a task that waits at its ship
-approval approves it (KUA-216). Agent reviews also start on an up-to-date
-branch, and a conflicting branch goes back to the step that changes code
-([merging from a workflow](BE/docs/agent-tasks.md#merging-from-a-workflow),
-KUA-209). A CI step waiting for checks does the same and then judges CI on
-the updated head (KUA-260). A waiting review, ship approval or merge step does
-it again on every wake, and every update of a published commit shares one
-bound (KUA-264). The step stores what it did and the facts it read, and its
-detail says why (KUA-265). A workflow's iteration budget counts rounds of work: an agent step
-that continues the round of the agent step before it (a plan handed to the
-implementer) starts no new iteration (KUA-215).
-Each profile has a [behaviour](BE/docs/agent-tasks.md#behaviours) (migration
-143): it plans, changes code or reviews, and its role is a free-text label. A
-planning step must leave the worktree unchanged and end with a plan, which is
-stored whole and passed to the following agent steps as trusted instructions
-through `{{plan}}`.
+[Configurable workflows](BE/docs/agent-tasks.md#configurable-workflows) are
+pipelines. Tasks pin an immutable version at creation, using the explicit choice
+or the most specific project, team or workspace default. Tasks without a version
+follow the built-in Standard lifecycle. Migration 216 detached tasks that had run
+a graph. Their recorded steps remain readable after removal of the graph engine.
+
 Every task also has a [notebook](BE/docs/agent-tasks.md#task-notebook)
 (migration 150): one bounded record of the plan, decisions, what is done,
 what remains, how to verify, findings and people's instructions, kept outside
 the worktree. Each agent step receives it as instructions and is asked to
 update it; one that does not is asked once more in its session, then Kuayle
-records its final message itself, and the attempt never fails over it. A
-planning step's worktree is mounted read-only, and the prompt every attempt
-received is recorded by source.
+records its final message itself, and the attempt never fails over it. The prompt each attempt received is recorded by source.
 
 [Automations](BE/docs/agent-tasks.md#automations) (migrations 69 and 193) delegate matching issues to their default, selected latest or pinned workflow. Rules match continuously, during a legacy UTC hour or on a timezone-aware cron schedule. The dedicated automation worker supports leased starts, bounded retries and replay. Runs need approval unless a rule is unattended and the workspace policy allows unattended automations; every start acts for a recorded user under that user's current permissions.
 
 ### Team workflows
 
 Settings → Workflows lets workspace owners and admins build a pipeline from
-phases, checks and role profiles, start from a template, or draft a separate
-pipeline from a supported graph. Tasks pin the workflow version at start.
-A graph runs on the graph runner. A pipeline runs on the task worker's
-[tick](BE/internal/service/team_tick.go), which reads facts, posts changes in
+phases, checks and role profiles, or start from a pipeline template.
+The task worker runs the [tick](BE/internal/service/team_tick.go), which reads facts, posts changes in
 the task room and schedules turns and platform actions.
 
 Writer roles take turns on the root task's checkout under one write lock.
@@ -1197,10 +1155,10 @@ The task card shows the provider's message, the reset time and the two controls;
 
 A task's creator can pause its running workflow and resume it from the same step (migration `000145_workflow_pause`, KUA-129): `POST /agent-tasks/:taskId/pause` with `{"mode": "now" | "after_step"}` and `POST /agent-tasks/:taskId/resume`, session-only and limited to the creator like cancel.
 
-- **State:** `agent_tasks.workflow_paused_at` marks a paused workflow and `workflow_pause_request` a pause that waits for the current step. `Claim` skips paused tasks and `applyWorkflowTx` refuses every move, so waiting steps do not advance and no step starts.
+- **State:** `agent_tasks.workflow_paused_at` marks a paused workflow and `workflow_pause_request` a pause that waits for the current step. `Claim` skips paused tasks and `ApplyPipeline` fences phase changes, so waiting steps do not advance and no step starts.
 - **Pause now on a working agent:** the attempt is stopped through the same cleanup a usage limit uses and the task ends in `blocked` ("Paused") with its machine, checkout, worktree and session kept. Resuming starts a new attempt of the same step with `resume_native_session=true`; visits and iterations are unchanged. A failed cleanup is retried by the worker until the task is paused. A paused task is not machine load.
 - **Otherwise:** a waiting or not yet started task pauses in place; a check, a publication or "after this step" pauses when the worker has the step's outcome (`ParkWorkflow`), before acting on it.
-- **Time:** the paused time is added to `workflow_budget_from` and to the step's `paused_seconds`, so neither the time budget nor the step's timeout counts it. The time budget counts working time only: `workflow_started_at` is set at the first `queued`→`preparing` move (migration `000173_workflow_clock`, KUA-171), and `agent_tasks.workflow_held_since` stops the clock during approval, merge, `waiting_input` and `waiting_for_disk` waits, adding the held time to the budget start when the wait ends. A pause inside such a hold does not move the budget twice.
+- **Time:** the paused time is added to `workflow_budget_from` when the budget was running. The time budget counts working time only: `workflow_started_at` is set at the first `queued`→`preparing` move (migration `000173_workflow_clock`, KUA-171), and `agent_tasks.workflow_held_since` stops the clock during approval, merge, `waiting_input` and `waiting_for_disk` waits, adding the held time to the budget start when the wait ends. A pause inside such a hold does not move the budget twice.
 - **Audit:** `workflow_audit_events` records `pause_requested`, `paused`, `resumed` and `pause_withdrawn`; `GET /agent-tasks/:taskId/workflow` returns them as `pauses`.
 
 Details are in [BE/docs/agent-tasks.md](BE/docs/agent-tasks.md#pause-and-resume).

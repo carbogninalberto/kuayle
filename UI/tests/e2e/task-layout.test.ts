@@ -136,58 +136,11 @@ const room = [
 	post(3, 'kuayle', 'phase', '', { data: { phase: 'review' } })
 ];
 
-// A graph workflow at its review step, with an iteration budget.
-const graphTask = baseTask({ id: 'task-2', run_id: 'run-g-2', state: 'running', workflow_status: 'running', reason: '' });
-const step = (sequence: number, node_id: string, node_type: string, minute: number, over: Record<string, unknown> = {}) => ({
-	task_id: 'task-2',
-	sequence,
-	node_id,
-	node_type,
-	visit: 1,
-	reason: '',
-	detail: '',
-	entered_at: at(minute),
-	...over
-});
-const graphView = {
-	workflow_id: 'workflow-review',
-	name: 'Review loop',
-	version: 2,
-	builtin: false,
-	graph: {
-		nodes: [
-			{ id: 'start', type: 'start', label: 'Start', position: { x: 0, y: 0 } },
-			{ id: 'implement', type: 'agent', label: 'Implement', profile_id: 'p-impl', position: { x: 300, y: 0 } },
-			{ id: 'review', type: 'agent', label: 'Review', profile_id: 'p-rev', position: { x: 600, y: 0 } },
-			{ id: 'done', type: 'end', label: 'Done', outcome: 'done', position: { x: 900, y: 0 } }
-		],
-		edges: [],
-		budget: { max_iterations: 5 }
-	},
-	node: 'review',
-	status: 'running',
-	visits: { start: 1, implement: 1, review: 1 },
-	iterations: 2,
-	sequence: 3,
-	steps: [
-		step(1, 'start', 'start', 0, { outcome: 'else', finished_at: at(0) }),
-		step(2, 'implement', 'agent', 0, { generation: 1, outcome: 'agent_finished', finished_at: at(5) }),
-		step(3, 'review', 'agent', 5, { generation: 2 })
-	],
-	runs: [
-		{ ...run('run-g-1', 'task-2', null, 'claude-code', 'succeeded', 1), step: 2 },
-		{ ...run('run-g-2', 'task-2', null, 'codex', 'running', 5), step: 3 }
-	],
-	profiles: pipelineView.profiles,
-	can_decide: false,
-	task_state: 'running',
-	task_reason: '',
-	task_generation: 2
-};
+const runningTask = baseTask({ id: 'task-2', pipeline: true, state: 'running', workflow_status: 'running', reason: '' });
 
 async function fixture(page: Page, options: { approvals?: unknown[]; tasks?: unknown[] } = {}) {
-	const tasks = options.tasks ?? [pipelineTask, graphTask];
-	const views: Record<string, unknown> = { 'task-1': pipelineView, 'task-2': graphView };
+	const tasks = options.tasks ?? [pipelineTask, runningTask];
+	const views: Record<string, unknown> = { 'task-1': pipelineView, 'task-2': { ...pipelineView, status: 'running' } };
 	await page.routeWebSocket('**/api/workspaces/test/ws', () => {});
 	await page.routeWebSocket('**/conversations/chat-1/stream*', () => {});
 	await page.route('https://raw.githubusercontent.com/**', (route) => route.fulfill({ json: [] }));
@@ -349,17 +302,6 @@ test('the side panes close, open and keep their sizes across reloads', async ({ 
 	await expect(page.getByTestId('side-panel')).toBeVisible();
 	await column(page).getByRole('button', { name: 'Hide task overview' }).click();
 	await expect(composer).toHaveValue('Keep this draft');
-});
-
-test('a graph-workflow task shows its steps and its iteration budget', async ({ page }) => {
-	await fixture(page);
-	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.goto(agentView('task-2'));
-	const path = column(page).getByTestId('task-path');
-	await expect(path).toBeVisible();
-	await expect(path.locator('[aria-current="step"]')).toContainText('Review');
-	await expect(column(page).getByRole('list', { name: 'Members' })).toHaveCount(0);
-	await expect(column(page).getByTestId('task-column-budget')).toContainText('2 of 5 iterations');
 });
 
 test('at phone width the page is one column and the panes open as sheets', async ({ page }, testInfo) => {
@@ -528,7 +470,7 @@ test('the toggle carries a badge while the panel is closed: a count when somethi
 });
 
 test('the toggle shows a dot while an agent works and nothing waits on the owner', async ({ page }) => {
-	await fixture(page, { tasks: [graphTask] });
+	await fixture(page, { tasks: [runningTask] });
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto(agentView('task-2'));
 	await expect(page.getByTestId('agent-thread')).toBeVisible();

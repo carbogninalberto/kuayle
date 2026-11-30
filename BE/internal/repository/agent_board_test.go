@@ -63,14 +63,15 @@ func TestBoardListsTheActorsActiveTasksOfOneRepository(t *testing.T) {
 	_, err := db.Exec(`UPDATE dev_machine_agent_runs SET changed_files=$2 WHERE id=$1`, task.RunID, `["BE/internal/a.go","`+migration+`"]`)
 	require.NoError(t, err)
 	// CI passed on the published commit, and a person approved the merge
-	// Kuayle is carrying out at the task's ship approval.
+	// Kuayle is carrying out on the pipeline's published head.
 	_, err = repo.RecordSignal(context.Background(), ws, "fixture/repo", 12, ci("1", "success", publishedCommit))
 	require.NoError(t, err)
 	approved := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
-	wait := fmt.Sprintf(`{"approved":%q,"head":%q,"updates":0,"since":%q,"deadline":%q}`, publishedCommit, publishedCommit, approved.Format(time.RFC3339Nano), approved.Add(time.Hour).Format(time.RFC3339Nano))
-	_, err = db.Exec(`INSERT INTO agent_task_workflow_steps(task_id,sequence,node_id,node_type,visit,reason,merge) VALUES($1,1,'ship','approval',1,'Ready to ship',$2)`, task.ID, wait)
+	_, err = db.Exec(`UPDATE agent_tasks SET pipeline=true,pipeline_state=$2 WHERE id=$1`, task.ID,
+		fmt.Sprintf(`{"approved":{"head":%q},"facts":{"approved":true,"head_sha":%q}}`, publishedCommit, publishedCommit))
 	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE agent_tasks SET workflow_sequence=1 WHERE id=$1`, task.ID)
+	_, err = db.Exec(`INSERT INTO task_messages(workspace_id,task_id,seq,author_kind,kind,body,data,created_at)
+ VALUES($1,$2,1,'kuayle','fact','','{"fact":"approved","value":true}',$3)`, ws, task.ID, approved)
 	require.NoError(t, err)
 
 	second := addBoardTask(t, db, repo, ctx, task.TeamID, machine, 2, "fixture/repo", 13, strings.Repeat("b", 40), `["`+migration+`"]`)
@@ -126,9 +127,6 @@ func TestBoardListsTheActorsActiveTasksOfOneRepository(t *testing.T) {
 	// published commit, and CI is read for that head.
 	updated := strings.Repeat("e", 40)
 	_, err = db.Exec(`INSERT INTO pull_request_heads(workspace_id,repository_full_name,pull_request_number,head_sha,observed_at) VALUES($1,'fixture/repo',12,$2,now()+interval '1 minute')`, ws, updated)
-	require.NoError(t, err)
-	// A merge whose attempt failed waits for a person again: not approved.
-	_, err = db.Exec(`UPDATE agent_task_workflow_steps SET merge=merge||'{"failure":"The merge was refused"}' WHERE task_id=$1`, task.ID)
 	require.NoError(t, err)
 	board, err = repo.Board(ctx, ws, "fixture/repo")
 	require.NoError(t, err)

@@ -191,3 +191,6 @@ func (a *promptAssembly) applyInstructions(next string) string {
 	a.parts = append(split, a.parts[1:]...)
 	return next
 }
+
+// Recognize the workflow section in prompts recorded by legacy tasks.
+const workflowStepMarker = followUpMarker + "the Kuayle workflow, step "

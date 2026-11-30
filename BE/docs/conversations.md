@@ -329,34 +329,11 @@ while the task can still be stopped, shown to the person who started it: one
 confirmation, then the existing cancel endpoint, and the task reads as
 cancelling until it reports cancelled.
 
-The thread is a timeline of the task's workflow steps, oldest first
-([agent-timeline.ts](../../UI/src/lib/features/assistant/agent-timeline.ts),
-from `GET /agent-tasks/:taskId/workflow`), one line per event as a pipeline's
-room is (KUA-286, [TurnLine.svelte](../../UI/src/lib/features/assistant/TurnLine.svelte),
-[thread-rows.ts](../../UI/src/lib/features/assistant/thread-rows.ts)): an
-agent step's line has its name and the profile that ran it, the first line of
-what it ended with (its last run's final message, its plan or findings), the
-visit when it is not the first, how long it worked (the time a person's pause
-held it, `paused_seconds`, is left out), the tokens its runs worked through
-(input plus output, as reported) and a status icon; the harness, model, start
-time and flags are inside the opened step. Steps Kuayle ran one after another
-(publish, a check, a merge) fold into one line that opens to each; an
-approval, a review's verdict and the step the task is on stay lines of their
-own. A task that follows a workflow is filtered by role (an agent step's
-profile) or to its decisions (approvals and verdicts). An agent
-step opens to its work; a step that is not an agent's (start, publish, check,
-approval, merge, end) is a compact row that opens only when the runner
-recorded a detail for it. The step an agent is running is open and streams;
-with none running the last agent step is open; the others are closed until
-the reader opens them. A finished run shows its final message first, as
-Markdown, and the trace that led to it below; a planning step shows its plan
-instead. A reviewer step shows its review task's run and links to that task's
-own agent view (`?agent=<review task id>`, read by id because the conversation
-does not list reviews). A task without a workflow is one step per attempt,
-from `/runs`. Each section's element id is stable (`step-<sequence>`, or
-`run-<run id>` without a workflow), and a link with that fragment opens the
-step (and the folded line that holds it, clearing a filter that hides it),
-also when the view is already open (the sidebar's path links here). The request and a prompt in the session are clamped with "Expand" in
+Pipeline tasks show the shared room, with turns, decisions and facts from the
+[pipeline run view](agent-tasks.md#pipeline-run-view). The Standard thread shows
+one entry per attempt from `/runs`, oldest first. Opening a run shows its final
+message and transcript. A sidebar link to `#run-<run id>` opens that attempt.
+The request and a prompt in the session are clamped with "Expand" in
 place; the original output is behind the terminal toggle under each run. The
 harness name and the start time are read out with the line and shown in a
 tooltip on hover or keyboard focus.
@@ -465,27 +442,12 @@ the original output. The task card's Execution output uses the same view.
 
 **Task card.** In the Agents panel each task is its state, its actions, the
 path it took and its execution details. It has no composer, no message thread
-and no review action: those are in the agent view. The path
-([TaskPath.svelte](../../UI/src/lib/features/assistant/TaskPath.svelte),
-[task-path.ts](../../UI/src/lib/features/assistant/task-path.ts), built on the
-timeline's steps) is one short vertical line: a step's name, its agent
-(profile), how it went as an icon in its colour, the visit when above one,
-when it started and how long it worked (as in the agent view, without the
-time it was paused). Compact, the default, is each step
-once, as it last went, in the order the task last passed them, without the
-start; "Full path" opens every step with its loops, and the pauses, resumes
-and moves to a newer workflow version where they happened. Only the step the
-task is on says more by itself: what it waits for (CI on the pull request, an
-approval with its question, the merge, a limit, a person's pause) or, for a
-failed task, why it stopped there; the card then does not repeat the task's
-reason. A step opens to what the runner recorded for it and to where the task
-went next and on which transition. Each step links to its section in the
-agent view; on narrow screens following it closes the panel's sheet. The time
-on every entry, a state change's included, is absolute for assistive
-technology and in a tooltip on hover or keyboard focus; a step's tooltip also
-has its whole name, which a narrow row may cut. A task without a workflow
-shows its attempts the same way (the last outcome and the current attempt
-when compact), each opening to its state changes from `/history`. An attempt
+and no review action. The agent view holds both. For Standard tasks the
+compact path shows the last outcome and current attempt. Full path shows every
+attempt with its duration and status. Each attempt opens to its state changes
+from `/history` and links to its transcript. Following a link closes the sheet
+on narrow screens. Times include an absolute date for assistive technology.
+An attempt
 is numbered by its generation and paired with the changes of that generation
 (the nth "queued" opens the nth attempt), so one that failed before a run was
 recorded shifts nothing. The Workflow panel shows the same path under

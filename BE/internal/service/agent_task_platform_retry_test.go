@@ -83,10 +83,7 @@ func TestAgentTaskFailsAfterThePlatformRetryCap(t *testing.T) {
 
 func TestAgentTaskRetriesPIDLimitWithoutAdvancingWorkflow(t *testing.T) {
 	for _, retries := range []int{0, domain.MaxPlatformRetries} {
-		workflow := newWorkflowHarness(t, domain.WorkflowBudget{MaxIterations: 8})
-		workflow.w.task.WorkflowIterations = 8
-		workflow.w.task.PlatformRetries = retries
-		task := workflow.w.task
+		task := domain.AgentTask{State: "running", Pipeline: true, WorkflowVersionID: ptr(uuid.New()), WorkflowSequence: 1, WorkflowIterations: 8, PlatformRetries: retries}
 		store := &platformRetryStoreFake{taskStoreFake: &taskStoreFake{task: task}}
 		runtime := &taskRuntimeFake{run: &domain.DevMachineAgentRun{
 			Status:       domain.DevMachineAgentRunStatusFailed,
@@ -94,11 +91,10 @@ func TestAgentTaskRetriesPIDLimitWithoutAdvancingWorkflow(t *testing.T) {
 			FailureRule:  ptr(domain.FailureRulePIDLimit),
 			FailureCause: ptr("The agent container reached its limit of 1024 processes and threads (PID limit) (exit code 139, SIGSEGV)"),
 		}}
-		svc := &AgentTaskService{store: store, runtime: runtime, workflow: workflow.runner}
+		svc := &AgentTaskService{store: store, runtime: runtime}
 		require.NoError(t, svc.step(context.Background(), task))
-		require.Equal(t, task.WorkflowSequence, workflow.w.task.WorkflowSequence)
-		require.Equal(t, task.WorkflowIterations, workflow.w.task.WorkflowIterations)
-		require.Nil(t, workflow.w.steps[task.WorkflowSequence].Outcome, "the workflow does not receive an agent_failed outcome")
+		require.Equal(t, task.WorkflowSequence, store.task.WorkflowSequence)
+		require.Equal(t, task.WorkflowIterations, store.task.WorkflowIterations)
 		require.Equal(t, 1, store.platformCalls)
 		if retries < domain.MaxPlatformRetries {
 			require.True(t, store.retried)

@@ -3,15 +3,13 @@ import test from 'node:test';
 import {
 	firstLine,
 	shownRows,
-	stepThread,
 	threadRoles,
 	turnSummary,
 	workTokens
 } from '../../src/lib/features/assistant/thread-rows.ts';
 
 // One line per event (KUA-286): what a turn's line says, how much it
-// worked through, which rows a filter keeps and how a graph workflow's
-// steps map to the same rows.
+// worked through, and which rows a filter keeps.
 const at = (minute) => `2026-11-25T10:${String(minute).padStart(2, '0')}:00Z`;
 const post = (seq, kind, body, extra = {}) => ({
 	id: `message-${seq}`,
@@ -87,54 +85,4 @@ test('a filter keeps the rows of a role, the decisions, or both', () => {
 test('the roles to filter by are the ones that appear, in order, once each', () => {
 	assert.deepEqual(threadRoles(rows, roles), ['implementer', 'reviewer']);
 	assert.deepEqual(threadRoles([], roles), []);
-});
-
-// A graph workflow's steps on the same rows.
-const step = (anchor, kind, nodeType, extra = {}) => ({
-	anchor,
-	kind,
-	nodeType,
-	label: '',
-	status: 'done',
-	visit: 1,
-	current: false,
-	startedAt: at(1),
-	runs: [],
-	detail: '',
-	reason: '',
-	...extra
-});
-const roleOf = (s) => s.profile ?? s.label;
-
-test("a graph workflow's agent steps are turns of their role; Kuayle's steps in a row fold into one", () => {
-	const steps = [
-		step('step-1', 'row', 'start'),
-		step('step-2', 'agent', 'agent', { label: 'Implement', profile: 'Implementer' }),
-		step('step-3', 'row', 'publish'),
-		step('step-4', 'row', 'check'),
-		step('step-5', 'agent', 'agent', { label: 'Review', profile: 'Reviewer', reviewTaskId: 'review-1', status: 'changes' }),
-		step('step-6', 'row', 'approval'),
-		step('step-7', 'row', 'merge'),
-		step('step-8', 'row', 'end', { current: true, status: 'running' })
-	];
-	const thread = stepThread(steps, roleOf);
-	assert.deepEqual(
-		thread.map((row) => [row.type, row.key, row.type === 'fold' ? row.steps.map((s) => s.anchor) : row.step.anchor, row.role, row.decision]),
-		[
-			['step', 'step-1', 'step-1', '', false],
-			['step', 'step-2', 'step-2', 'Implementer', false],
-			// Publish and the CI check are one row.
-			['fold', 'fold-step-3', ['step-3', 'step-4'], '', false],
-			// A review's verdict and an approval are decisions; they never fold.
-			['step', 'step-5', 'step-5', 'Reviewer', true],
-			['step', 'step-6', 'step-6', '', true],
-			// The step the task is on stays its own row.
-			['step', 'step-7', 'step-7', '', false],
-			['step', 'step-8', 'step-8', '', false]
-		]
-	);
-	const filter = (f) => keys(shownRows(thread, f, (row) => (row.role ? [row.role] : []), (row) => row.decision));
-	assert.deepEqual(filter({ role: 'Reviewer', decisions: false }), ['step-5']);
-	assert.deepEqual(filter({ role: '', decisions: true }), ['step-5', 'step-6']);
-	assert.deepEqual(threadRoles(thread, (row) => (row.role ? [row.role] : [])), ['Implementer', 'Reviewer']);
 });

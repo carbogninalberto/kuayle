@@ -11,10 +11,8 @@ import (
 // drafted pipeline.
 const pipelineDraftWriter = "implementer"
 
-// DraftPipeline drafts a pipeline from a graph workflow (KUA-283), for a
-// person to review and save as a workflow of its own. Nothing calls it on
-// its own, and the graph keeps running as it is. It drafts one only when the
-// graph is a single path once the ways back are set aside:
+// DraftPipeline derives the pipeline templates from their built-in graphs. It accepts a
+// graph with a single path once the ways back are set aside:
 //
 //   - A transition back to a step every path to its source passes through
 //     (changes requested, a CI failure, a denied approval, a retry) is
@@ -161,7 +159,7 @@ func (d *pipelineDraft) step(node WorkflowNode) {
 			}
 			d.writer = &node
 			d.role(profile.ID, pipelineDraftWriter, true)
-			phase.Prompt = RenderWorkflowPrompt(node.Prompt, WorkflowVariables{})
+			phase.Prompt = PipelinePhasePrompt(node.Prompt)
 		}
 	case WorkflowNodeCheck:
 		if node.Check != WorkflowCheckCI {

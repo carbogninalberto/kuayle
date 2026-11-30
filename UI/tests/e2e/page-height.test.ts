@@ -220,30 +220,14 @@ const codingTasks = Array.from({ length: 40 }, (_, index) => ({
 	machine_id: 'machine-1',
 	checkout_id: 'checkout-1',
 	run_id: `run-${index}`,
-	...(index === 0 ? { workflow_version_id: 'version-1', workflow_node: 'implement', workflow_status: 'running' } : {}),
 	created_at: `2026-10-26T10:${String(59 - index).padStart(2, '0')}:00Z`,
 	updated_at: createdAt
 }));
 
 const taskWorkflow = {
-	workflow_id: 'workflow-1',
-	name: 'Plan and review',
-	version: 2,
-	builtin: false,
-	graph: {
-		nodes: [
-			{ id: 'start', type: 'start', label: 'Start', position: { x: 0, y: 0 } },
-			...['plan', 'implement', 'publish', 'review', 'done'].map((node, index) => ({
-				id: node,
-				type: 'agent',
-				label: node,
-				position: { x: 280 * (index + 1), y: 0 }
-			}))
-		],
-		edges: [],
-		budget: {}
-	},
-	node: 'implement',
+	name: 'Standard',
+	builtin: true,
+	graph: { nodes: [], edges: [], budget: {} },
 	status: 'running',
 	visits: {},
 	iterations: 3,
@@ -620,7 +604,10 @@ async function mockApi(page: Page, theme: 'light' | 'dark') {
 			const [, taskId, rest] = taskRest;
 			if (rest === '/workflow') return json(taskId === teamTask.id ? teamWorkflow : taskWorkflow);
 			if (rest === '/history') return json({ transitions: [] });
-			if (rest === '/runs') return json({ runs: [] });
+			if (rest === '/runs') {
+				const task = codingTasks.find((item) => item.id === taskId);
+				return json({ runs: task ? [{ id: task.run_id, provider_id: task.provider, model: task.model, status: task.state === 'completed' ? 'succeeded' : task.state, created_at: task.created_at }] : [] });
+			}
 			if (rest === '/room') return json({ messages: url.searchParams.get('after') === '0' ? teamRoom : [] });
 			if (rest === '/live-messages') return json({ messages: [] });
 			if (rest === '/sessions') return json({ sessions: [] });

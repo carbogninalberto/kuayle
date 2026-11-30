@@ -100,7 +100,7 @@ type AgentTask struct {
 
 	// WorkflowVersionID pins the configurable workflow the task runs; nil
 	// runs the built-in Standard flow. The cursor fields are the durable
-	// position of the workflow runner (see BE/docs/workflows.md).
+	// current pipeline phase and budget (see BE/docs/agent-tasks.md).
 	WorkflowVersionID  *uuid.UUID      `json:"workflow_version_id,omitempty" db:"workflow_version_id"`
 	WorkflowNode       *string         `json:"workflow_node,omitempty" db:"workflow_node"`
 	WorkflowVisits     json.RawMessage `json:"workflow_visits,omitempty" db:"workflow_visits"`
@@ -126,7 +126,7 @@ type AgentTask struct {
 	WorkflowPauseRequest *string    `json:"workflow_pause_request,omitempty" db:"workflow_pause_request"`
 	WorkflowPausedAt     *time.Time `json:"workflow_paused_at,omitempty" db:"workflow_paused_at"`
 	// Pipeline is set on a task that runs a pipeline workflow (KUA-252): its
-	// tick, not the graph runner, moves it. PipelineState is the tick's
+	// tick advances its phase. PipelineState is the tick's
 	// memory between passes; the phase is WorkflowNode.
 	Pipeline      bool            `json:"pipeline,omitempty" db:"pipeline"`
 	PipelineState json.RawMessage `json:"-" db:"pipeline_state"`

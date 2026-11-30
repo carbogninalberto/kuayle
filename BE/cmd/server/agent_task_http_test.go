@@ -169,9 +169,6 @@ func TestAgentTaskHTTPPrivateControlsAndRecovery(t *testing.T) {
 		// Pausing and resuming are the creator's, like cancelling.
 		request("POST", taskPath+"/pause", `{"mode":"now"}`, auth, 404, nil)
 		request("POST", taskPath+"/resume", "", auth, 404, nil)
-		// So is moving it to a newer version of its workflow, and asking about it.
-		request("GET", taskPath+"/workflow/switch", "", auth, 404, nil)
-		request("POST", taskPath+"/workflow/switch", "", auth, 404, nil)
 	}
 	// The creator's request is validated, and only a running workflow pauses.
 	for _, invalid := range []string{`{}`, `{"mode":"later"}`, `{"mode":"now","force":true}`, `not json`} {
@@ -181,27 +178,8 @@ func TestAgentTaskHTTPPrivateControlsAndRecovery(t *testing.T) {
 	request("POST", taskPath+"/pause", `{"mode":"after_step"}`, token, 409, nil)
 	request("POST", taskPath+"/resume", "", token, 409, nil)
 	request("POST", "/agent-tasks/"+uuid.NewString()+"/pause", `{"mode":"now"}`, token, 404, nil)
-	// A task without a workflow has no version to move to: asking says so,
-	// and moving is refused.
-	var plan struct {
-		Refused string `json:"refused"`
-	}
-	request("GET", taskPath+"/workflow/switch", "", token, 200, &plan)
-	require.Equal(t, domain.WorkflowSwitchNoWorkflow, plan.Refused)
-	request("POST", taskPath+"/workflow/switch", "", token, 409, nil)
-	request("GET", "/agent-tasks/"+uuid.NewString()+"/workflow/switch", "", token, 404, nil)
-	switchPath := taskPath + "/workflow/switch"
-	destination := uuid.NewString()
-	switchBody := fmt.Sprintf(`{"workflow_id":%q,"node":"implement"}`, destination)
-	switchQuery := "?workflow_id=" + destination + "&node=implement"
-	var refusal struct {
-		Error struct{ Code, Message string }
-	}
-	request("GET", switchPath+switchQuery, "", tokenFor(other), 404, &refusal)
-	require.Equal(t, "not_creator", refusal.Error.Message)
-	request("POST", switchPath, switchBody, tokenFor(admin), 404, &refusal)
-	require.Equal(t, "not_creator", refusal.Error.Message)
-	request("POST", switchPath, `{"workflow_id":"`+destination+`"}`, token, 400, nil)
+	request("GET", taskPath+"/workflow/switch", "", token, 404, nil)
+	request("POST", taskPath+"/workflow/switch", `{}`, token, 404, nil)
 	for _, caller := range []struct {
 		auth  string
 		guest bool
@@ -243,10 +221,6 @@ func TestAgentTaskHTTPPrivateControlsAndRecovery(t *testing.T) {
 		return raw
 	}
 	reader := scopedToken(user)
-	request("GET", switchPath+switchQuery, "", reader, 403, &refusal)
-	require.Equal(t, "session_required", refusal.Error.Message)
-	request("POST", switchPath, switchBody, reader, 403, &refusal)
-	require.Equal(t, "session_required", refusal.Error.Message)
 	var read domain.AgentTask
 	request("GET", taskPath, "", reader, 200, &read)
 	require.Equal(t, task.ID, read.ID)

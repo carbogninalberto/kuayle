@@ -146,7 +146,7 @@ func readTickState(task domain.AgentTask) tickState {
 // tickPass is one pass over a claimed task.
 type tickPass struct {
 	s        *AgentTaskService
-	w        *WorkflowRunner
+	w        *PipelineRunner
 	task     domain.AgentTask
 	p        domain.Pipeline
 	profiles map[uuid.UUID]domain.AgentProfile
@@ -631,19 +631,19 @@ func (s *AgentTaskService) publishTurn(ctx context.Context, task domain.AgentTas
 // exhausted is the entry that stops the task when the budget is used up,
 // counting turns more turns about to start.
 func (t *tickPass) exhausted(turns int) (repository.WorkflowEntry, bool) {
-	budget := domain.WorkflowGraph{Budget: t.p.Budget.Workflow()}
+	budget := t.p.Budget.Workflow()
 	cursor := t.task.Cursor()
 	why := ""
 	if deadline := budget.BudgetDeadline(cursor); deadline != nil && !t.now.Before(*deadline) {
 		why = fmt.Sprintf("the pipeline's time budget of %d minutes is used up", t.p.Budget.MaxMinutes)
-	} else if allowance := budget.Budget.IterationAllowance(cursor); allowance > 0 && turns > 0 && cursor.Iterations+t.turns+turns > allowance {
+	} else if allowance := budget.IterationAllowance(cursor); allowance > 0 && turns > 0 && cursor.Iterations+t.turns+turns > allowance {
 		why = fmt.Sprintf("the pipeline's budget of %d turns is used up", allowance)
 	}
 	if why == "" {
 		return repository.WorkflowEntry{}, false
 	}
 	reason := domain.WorkflowReasonPrefix + upperFirst(why)
-	if budget.Budget.Policy() == domain.WorkflowOnLimitAsk {
+	if budget.Policy() == domain.WorkflowOnLimitAsk {
 		return repository.WorkflowEntry{Kind: repository.WorkflowEnterPause, Reason: reason + ". Continue or stop the workflow"}, true
 	}
 	return repository.WorkflowEntry{Kind: repository.WorkflowEnterFail, Reason: reason}, true

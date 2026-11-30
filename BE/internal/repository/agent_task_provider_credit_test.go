@@ -50,7 +50,6 @@ func TestCreditPauseKeepsTheWorkflowStepAndResumeContinuesIt(t *testing.T) {
 	var steps int
 	require.NoError(t, f.db.Get(&steps, `SELECT count(*) FROM agent_task_workflow_steps WHERE task_id=$1`, f.task.ID))
 	require.Equal(t, stepsBefore, steps, "no edge is taken: the workflow enters no step")
-	require.Nil(t, f.step(paused.WorkflowSequence).FinishedAt, "the step stays open")
 	var holds int
 	require.NoError(t, f.db.Get(&holds, `SELECT count(*) FROM agent_usage_limit_holds WHERE user_id=$1`, f.task.CreatorID))
 	require.Zero(t, holds, "an account without credit holds none of the creator's other tasks")
@@ -95,10 +94,6 @@ func TestCreditPauseKeepsTheWorkflowStepAndResumeContinuesIt(t *testing.T) {
 	require.Equal(t, before.WorkflowIterations, resumed.WorkflowIterations, "the same iteration")
 	require.NoError(t, f.db.Get(&steps, `SELECT count(*) FROM agent_task_workflow_steps WHERE task_id=$1`, f.task.ID))
 	require.Equal(t, stepsBefore, steps)
-	step := f.step(resumed.WorkflowSequence)
-	require.EqualValues(t, resumed.Generation, *step.Generation, "the open step follows the new attempt")
-	require.Nil(t, step.FinishedAt)
-	require.GreaterOrEqual(t, step.PausedSeconds, 3590, "the paused hour is not the step's working time")
 	require.Nil(t, resumed.WorkflowHeldSince)
 	require.NotNil(t, resumed.WorkflowBudgetFrom)
 	require.WithinDuration(t, start.Add(time.Hour), *resumed.WorkflowBudgetFrom, time.Minute, "the paused hour is left out of the time budget")

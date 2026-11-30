@@ -1,10 +1,7 @@
 import { test, expect, type Page, type TestInfo, type WebSocketRoute } from '@playwright/test';
 import { openPanel } from './side-panel';
 
-// A quieter task thread (KUA-286): one line per event, Kuayle's facts in a
-// row folded into one line, filters by role and to the decisions, the same
-// lines for a graph workflow's steps, and the Checks tab where the owner
-// approves or waives. Served from mocked API routes.
+// Pipeline room events, role and decision filters, and the owner's Checks tab.
 const at = (minute: number) => `2026-11-25T10:${String(minute).padStart(2, '0')}:00Z`;
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56';
 const text = (value: string) => ({ type: 'assistant', message: { content: [{ type: 'text', text: value }] } });
@@ -137,75 +134,6 @@ const room = () => [
 	}),
 	member(11, 'implementer', 'run-impl-2', 'say', 'Fixing lint.')
 ];
-
-// A graph workflow task: an implementer, publish and CI in a row, a reviewer
-// asking for changes, and the implementer's second visit.
-const node = (id: string, type: string, label: string, profile_id?: string) => ({ id, type, label, profile_id, position: { x: 0, y: 0 } });
-const step = (sequence: number, node_id: string, node_type: string, entered: number, over: Record<string, unknown> = {}) => ({
-	task_id: 'task-1',
-	sequence,
-	node_id,
-	node_type,
-	visit: 1,
-	reason: '',
-	detail: '',
-	entered_at: at(entered),
-	...over
-});
-const profile = (id: string, name: string, harness: string, model: string) => ({
-	id,
-	workspace_id: 'workspace-1',
-	name,
-	role: '',
-	behaviour: '',
-	harness,
-	model,
-	effort: '',
-	instructions: '',
-	skill_ids: [],
-	created_at: at(0),
-	updated_at: at(0)
-});
-const graphView = () => ({
-	workflow_id: 'workflow-1',
-	name: 'Review loop',
-	version: 1,
-	builtin: false,
-	graph: {
-		nodes: [
-			node('start', 'start', 'Start'),
-			node('implement', 'agent', 'Implement', 'p-impl'),
-			node('publish', 'publish', 'Publish'),
-			node('ci', 'check', 'CI'),
-			node('review', 'agent', 'Review', 'p-rev')
-		],
-		edges: [],
-		budget: {}
-	},
-	node: 'implement',
-	status: 'running',
-	visits: {},
-	iterations: 2,
-	sequence: 6,
-	steps: [
-		step(1, 'start', 'start', 0, { outcome: 'else', finished_at: at(0) }),
-		step(2, 'implement', 'agent', 0, { generation: 1, outcome: 'agent_finished', finished_at: at(4) }),
-		step(3, 'publish', 'publish', 4, { outcome: 'published', finished_at: at(5) }),
-		step(4, 'ci', 'check', 5, { outcome: 'checks_passed', finished_at: at(7) }),
-		step(5, 'review', 'agent', 7, { review_task_id: 'review-1', outcome: 'review_changes_requested', finished_at: at(9) }),
-		step(6, 'implement', 'agent', 9, { generation: 2, visit: 2 })
-	],
-	runs: [
-		run('run-impl-1', 'task-1', 'claude-code', 'claude-opus-5-5', 'succeeded', 0, { step: 2, summary: 'Search is added.' }),
-		run('run-review', 'review-1', 'codex', 'gpt-5', 'succeeded', 7, { step: 5 }),
-		run('run-impl-2', 'task-1', 'claude-code', 'claude-opus-5-5', 'running', 9, { step: 6 })
-	],
-	profiles: [profile('p-impl', 'Implementer', 'claude-code', 'claude-opus-5-5'), profile('p-rev', 'Reviewer', 'codex', 'gpt-5')],
-	can_decide: false,
-	task_state: 'running',
-	task_reason: '',
-	task_generation: 2
-});
 
 async function fixture(page: Page, options: { task?: Record<string, unknown>; workflow?: Record<string, unknown>; room?: any[] } = {}) {
 	const conversation = {
@@ -374,43 +302,6 @@ test('the conversation filters by role or decision and system activity retains t
 	await thread(page).getByRole('button', { name: 'Show everything' }).click();
 	await expect(rows).toHaveCount(4);
 	await expect(decisions).toHaveAttribute('aria-pressed', 'false');
-});
-
-test('a graph workflow’s steps are the same lines: Kuayle’s steps in a row fold, and the filters apply', async ({ page }) => {
-	await fixture(page, {
-		task: { pipeline: false, state: 'running', workflow_node: 'implement', workflow_status: 'running' },
-		workflow: graphView()
-	});
-	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(agentView);
-	const timeline = thread(page).getByRole('list', { name: 'Path taken' });
-	const rows = timeline.locator(':scope > li');
-	await expect(rows).toHaveCount(5);
-	await expect(thread(page).getByTestId('agent-thread-header').getByRole('status')).toHaveText('Implement · Running');
-	await expect(page.locator('#step-2').getByRole('button').first()).toContainText('Implement · Implementer — Search is added.');
-
-	// Publish and CI are one line that opens to each.
-	const fold = rows.nth(2).locator('[data-step="fold"]');
-	await expect(fold.getByRole('button').first()).toHaveText('Publish · CI');
-	await expect(page.locator('#step-3')).toBeHidden();
-	await fold.getByRole('button').first().click();
-	await expect(page.locator('#step-3')).toBeVisible();
-	await expect(page.locator('#step-3')).toContainText('Publish');
-	await expect(page.locator('#step-4')).toContainText('CI');
-
-	await chooseRole(page, 'Reviewer');
-	await expect(rows).toHaveCount(1);
-	await expect(rows.first().locator('#step-5')).toBeVisible();
-	await chooseRole(page, 'Everyone');
-	await filters(page).getByRole('button', { name: 'Decisions only' }).click();
-	await expect(rows).toHaveCount(1);
-	await expect(rows.first().getByRole('img', { name: 'Changes requested' })).toBeVisible();
-	await filters(page).getByRole('button', { name: 'Decisions only' }).click();
-
-	// A link to a folded step opens its line.
-	await page.goto(`${agentView}#step-4`);
-	await expect(page.locator('#step-4')).toBeVisible();
-	await expect(page.locator('[data-step="fold"]').getByRole('button').first()).toHaveAttribute('aria-expanded', 'true');
 });
 
 const checks = (page: Page) => page.getByRole('region', { name: 'Checks', exact: true });

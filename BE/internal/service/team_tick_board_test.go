@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/domain"
@@ -79,10 +78,11 @@ func (w *tickWorld) boardTask(b boardSpace, n, pr int, files string) uuid.UUID {
 // carrying out: it goes ahead of every pull request nobody approved.
 func (w *tickWorld) boardApprove(task uuid.UUID) {
 	w.t.Helper()
-	since := time.Now().UTC()
-	wait := fmt.Sprintf(`{"approved":%q,"head":%q,"updates":0,"since":%q,"deadline":%q}`, sha(1), sha(1), since.Format(time.RFC3339Nano), since.Add(time.Hour).Format(time.RFC3339Nano))
-	w.exec(`INSERT INTO agent_task_workflow_steps(task_id,sequence,node_id,node_type,visit,reason,merge) VALUES($1,1,'ship','approval',1,'Ready to ship',$2)`, task, wait)
-	w.exec(`UPDATE agent_tasks SET workflow_sequence=1 WHERE id=$1`, task)
+	w.exec(`UPDATE agent_tasks t SET pipeline=true,pipeline_state=jsonb_build_object(
+ 'approved',jsonb_build_object('head',r.commit_sha),'facts',jsonb_build_object('approved',true,'head_sha',r.commit_sha))
+ FROM dev_machine_git_refs r WHERE t.id=$1 AND r.agent_run_id=t.run_id AND r.ref_type='commit' AND r.source='published'`, task)
+	w.exec(`INSERT INTO task_messages(workspace_id,task_id,seq,author_kind,kind,body,data)
+ SELECT workspace_id,id,1,'kuayle','fact','','{"fact":"approved","value":true}' FROM agent_tasks WHERE id=$1`, task)
 }
 
 // pass wakes the root task's tick, as any event does, and lets it run.
@@ -194,7 +194,7 @@ func (w *tickWorld) boardOrder() []string {
 }
 
 // The board ranks a pipeline task whose owner approved its head as approved,
-// as it does a graph task whose merge was approved, and only while the head
+// across all active tasks, and only while the head
 // is the one the tick holds the approval for.
 func TestTheBoardRanksAnApprovedPipelineTask(t *testing.T) {
 	w := newTickWorld(t, nil)
@@ -205,7 +205,7 @@ func TestTheBoardRanksAnApprovedPipelineTask(t *testing.T) {
 	w.throughReview()
 	b := w.board(`["ui/toggle.ts"]`)
 	w.boardTask(b, 2, 11, `["api/a.go"]`)
-	graph := w.boardTask(b, 3, 13, `["api/b.go"]`)
+	another := w.boardTask(b, 3, 13, `["api/b.go"]`)
 	require.Equal(t, []string{"ENG-2", "ENG-1", "ENG-3"}, w.boardOrder(), "nobody approved: by pull request number")
 
 	require.NoError(t, w.decide(WorkflowDecisionApprove))
@@ -213,7 +213,7 @@ func TestTheBoardRanksAnApprovedPipelineTask(t *testing.T) {
 	require.NotEqual(t, "completed", w.task().State)
 	require.Empty(t, w.github.merged)
 	require.Equal(t, []string{"ENG-1 approved", "ENG-2", "ENG-3"}, w.boardOrder())
-	w.boardApprove(graph)
+	w.boardApprove(another)
 	require.Equal(t, []string{"ENG-1 approved", "ENG-3 approved", "ENG-2"}, w.boardOrder(), "approved tasks first, by approval time")
 
 	// Another workspace is not read: neither the same user's approved

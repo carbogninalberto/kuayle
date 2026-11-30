@@ -499,7 +499,7 @@ func (f TaskFacts) roomText(name string) string {
 		_, body = f.judge(FactCheck{ID: name, Fact: name})
 	}
 	if name == factCIGreen && f.CI.State == "failing" {
-		body += "\n\n" + ciChecksDetail(f.CI.failing(), "")
+		body += "\n\n" + ciChecksDetail(f.CI.failing())
 	}
 	return truncateUTF8Bytes(body, domain.RoomMaxBodyBytes)
 }

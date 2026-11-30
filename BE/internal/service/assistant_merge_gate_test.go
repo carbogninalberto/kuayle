@@ -586,3 +586,24 @@ func TestVerifyUpdateAcceptsOnlyTheBaseMergedIn(t *testing.T) {
 		})
 	}
 }
+
+// Pipelines carry verdicts across verified base updates up to the chain limit.
+func TestVerifiedUpdatesStopAtTheChainBound(t *testing.T) {
+	github := &prGitHub{method: "squash", status: PullRequestStatus{State: "open", BaseRef: "main", MergeableState: "clean"}}
+	gate := mergeGate{pulls: github, now: time.Now}
+	head := "published"
+	for i := 1; i <= maxUpdateChain; i++ {
+		next := fmt.Sprintf("update%d", i)
+		verifiedUpdate(github, head, next, fmt.Sprintf("base%d", i))
+		head = next
+	}
+	ws := uuid.New()
+	updates, reason, err := gate.updateChain(context.Background(), ws, "acme/app", "main", head, "published", maxUpdateChain)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Equal(t, maxUpdateChain, updates)
+	verifiedUpdate(github, head, "beyond", "base-beyond")
+	_, reason, err = gate.updateChain(context.Background(), ws, "acme/app", "main", "beyond", "published", maxUpdateChain)
+	require.NoError(t, err)
+	require.Contains(t, reason, fmt.Sprintf("more than %d merges of main", maxUpdateChain))
+}

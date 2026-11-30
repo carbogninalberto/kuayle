@@ -219,24 +219,13 @@ func TestTaskRoomRateLimits(t *testing.T) {
 // a graph workflow. Reads and posts are the creator's, in its workspace.
 func TestTaskRoomOnlyForPipelineTasksOfTheCreator(t *testing.T) {
 	f := newRoomFixture(t)
-	workflows := NewWorkflowRepository(f.db)
-	implementer, reviewer := builtinIDs(t, workflows, f.task.WorkspaceID)
-	raw, err := json.Marshal(domain.ReviewLoopWorkflowGraph(implementer, reviewer))
-	require.NoError(t, err)
-	created, err := workflows.CreateWorkflow(f.ctx, f.task.WorkspaceID, f.task.CreatorID, "Loop", "", raw, "created")
-	require.NoError(t, err)
-	graph, err := f.repo.Create(f.ctx, f.task.WorkspaceID, *f.task.ConversationID, domain.AgentTaskRequest{RequestID: uuid.New(), Prompt: "Graph work", Provider: "codex"})
-	require.NoError(t, err)
-	_, err = f.db.Exec(`UPDATE agent_tasks SET workflow_version_id=(SELECT id FROM workflow_versions WHERE workflow_id=$2),workflow_node='implement',workflow_status='running' WHERE id=$1`, graph.ID, created.ID)
-	require.NoError(t, err)
-	for _, id := range []uuid.UUID{f.plain.ID, graph.ID} {
-		_, err = f.repo.PostRoomMessage(f.ctx, f.task.WorkspaceID, id, domain.TaskRoomPost{Kind: domain.RoomSay, Body: "Hello"})
-		require.ErrorIs(t, err, ErrTaskRoomUnavailable)
-		_, err = f.repo.RecordRoomMessage(context.Background(), id, domain.TaskRoomPost{AuthorKind: domain.RoomAuthorKuayle, Kind: domain.RoomFact, Data: domain.TaskRoomData{Fact: "ci_green"}})
-		require.ErrorIs(t, err, ErrTaskRoomUnavailable)
-		_, err = f.repo.RoomMessages(f.ctx, f.task.WorkspaceID, id, 0)
-		require.ErrorIs(t, err, ErrTaskRoomUnavailable)
-	}
+	id := f.plain.ID
+	_, err := f.repo.PostRoomMessage(f.ctx, f.task.WorkspaceID, id, domain.TaskRoomPost{Kind: domain.RoomSay, Body: "Hello"})
+	require.ErrorIs(t, err, ErrTaskRoomUnavailable)
+	_, err = f.repo.RecordRoomMessage(context.Background(), id, domain.TaskRoomPost{AuthorKind: domain.RoomAuthorKuayle, Kind: domain.RoomFact, Data: domain.TaskRoomData{Fact: "ci_green"}})
+	require.ErrorIs(t, err, ErrTaskRoomUnavailable)
+	_, err = f.repo.RoomMessages(f.ctx, f.task.WorkspaceID, id, 0)
+	require.ErrorIs(t, err, ErrTaskRoomUnavailable)
 
 	_, err = f.repo.PostRoomMessage(f.ctx, uuid.New(), f.task.ID, domain.TaskRoomPost{Kind: domain.RoomSay, Body: "Hello"})
 	require.ErrorIs(t, err, ErrConversationNotFound, "another workspace")

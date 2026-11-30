@@ -274,7 +274,7 @@ func (t *tickPass) postBudget(ctx context.Context) error {
 // there is no time budget.
 func (t *tickPass) budgetWake() *time.Time {
 	cursor := t.task.Cursor()
-	deadline := (domain.WorkflowGraph{Budget: t.p.Budget.Workflow()}).BudgetDeadline(cursor)
+	deadline := t.p.Budget.Workflow().BudgetDeadline(cursor)
 	if deadline == nil || t.p.Lead == nil {
 		return deadline
 	}

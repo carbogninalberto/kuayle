@@ -28,72 +28,10 @@ const task = (over: any = {}) => ({
 	machine_id: 'machine-1',
 	checkout_id: 'checkout-1',
 	run_id: 'run-impl',
-	workflow_version_id: 'version-1',
-	workflow_node: 'implement',
-	workflow_status: 'running',
 	created_at: time,
 	updated_at: at(6),
 	...over
 });
-const profile = (id: string, name: string, harness: string, model: string, behaviour: string) => ({
-	id,
-	workspace_id: 'workspace-1',
-	name,
-	role: '',
-	behaviour,
-	harness,
-	model,
-	effort: '',
-	instructions: '',
-	skill_ids: [],
-	created_at: time,
-	updated_at: time
-});
-const node = (id: string, type: string, label: string, profile_id?: string) => ({
-	id,
-	type,
-	label,
-	profile_id,
-	position: { x: 0, y: 0 }
-});
-const workflow = () => ({
-	workflow_id: 'workflow-1',
-	name: 'Cheap Workflow',
-	version: 4,
-	builtin: false,
-	graph: {
-		nodes: [
-			node('start', 'start', 'Start'),
-			node('plan', 'agent', 'Implementer', 'p-orch'),
-			node('implement', 'agent', 'Implement', 'p-impl')
-		],
-		edges: [],
-		budget: {}
-	},
-	node: 'implement',
-	status: 'running',
-	visits: { start: 1, plan: 1, implement: 1 },
-	iterations: 2,
-	sequence: 3,
-	steps: [
-		{ task_id: 'task-1', sequence: 1, node_id: 'start', node_type: 'start', visit: 1, reason: '', detail: '', entered_at: at(0), outcome: 'else', finished_at: at(0) },
-		{ task_id: 'task-1', sequence: 2, node_id: 'plan', node_type: 'agent', visit: 1, reason: '', detail: '', entered_at: at(0), generation: 1, outcome: 'agent_finished', finished_at: at(4), plan: 'Endpoint, search box, docs.' },
-		{ task_id: 'task-1', sequence: 3, node_id: 'implement', node_type: 'agent', visit: 1, reason: '', detail: '', entered_at: at(4), generation: 2 }
-	],
-	runs: [
-		{ id: 'run-plan', task_id: 'task-1', step: 2, provider: 'claude-code', model: 'claude-opus-5-5', status: 'succeeded', created_at: at(0), started_at: at(0), completed_at: at(4) },
-		{ id: 'run-impl', task_id: 'task-1', step: 3, provider: 'opencode', model: 'kimi-k2', status: 'running', created_at: at(4), started_at: at(4) }
-	],
-	profiles: [
-		profile('p-orch', 'Orchestrator', 'claude-code', 'claude-opus-5-5', 'plans'),
-		profile('p-impl', 'Cheap Implementer', 'opencode', 'kimi-k2', 'changes_code')
-	],
-	can_decide: false,
-	task_state: 'running',
-	task_reason: '',
-	task_generation: 2
-});
-
 const notebook = (over: any = {}) => ({
 	task_id: 'task-1',
 	revision: 5,
@@ -154,7 +92,10 @@ async function fixture(page: Page) {
 	const issue = { id: 'issue-1', identifier: 'ENG-1', title: 'Search', status: 'todo', description: '' };
 	const state = {
 		task: task() as any,
-		workflow: workflow() as any,
+		runs: [
+			{ id: 'run-plan', provider_id: 'claude-code', model: 'claude-opus-5-5', status: 'succeeded', created_at: at(0), completed_at: at(4) },
+			{ id: 'run-impl', provider_id: 'opencode', model: 'kimi-k2', status: 'running', created_at: at(4) }
+		],
 		// null: the reader is not the task's creator and gets "not found".
 		notebook: notebook() as any,
 		// The running attempt started before prompts were recorded.
@@ -191,12 +132,11 @@ async function fixture(page: Page) {
 			const rest = match[1] ?? '';
 			state.requests.push(rest);
 			const missing = () => route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND' } } });
-			if (rest === '/workflow') return route.fulfill({ json: state.workflow });
 			if (rest === '/notebook') return state.notebook ? route.fulfill({ json: state.notebook }) : missing();
 			const prompt = rest.match(/^\/runs\/([^/]+)\/prompt$/);
 			if (prompt) return state.prompts[prompt[1]] ? route.fulfill({ json: state.prompts[prompt[1]] }) : missing();
 			if (/^\/runs\/[^/]+\/logs$/.test(rest)) return route.fulfill({ json: { logs: [] } });
-			if (rest === '/runs') return route.fulfill({ json: { runs: [] } });
+			if (rest === '/runs') return route.fulfill({ json: { runs: state.runs } });
 			if (rest.endsWith('/checks')) return route.fulfill({ json: [] });
 			if (rest === '/live-messages') return route.fulfill({ json: { messages: [] } });
 			if (rest === '/history') return route.fulfill({ json: { transitions: [] } });
@@ -348,7 +288,7 @@ for (const size of sizes) {
 			next.notebook.remaining = ['The docs'];
 			next.notebook.done.push('The search box filters the list');
 			state.notebook = next;
-			emit('task.workflow_updated', { task_id: 'task-1', sequence: 3, node: 'implement', status: 'running' });
+			emit('task.state_changed', { ...state.task, updated_at: at(10) });
 			await expect(progress).toHaveText('2 of 3');
 			await expect(book.getByRole('region', { name: 'Remaining' }).getByRole('listitem')).toHaveText(['The docs']);
 			await expect(book.getByRole('region', { name: 'Done' })).toContainText('The search box filters the list');
@@ -359,7 +299,7 @@ for (const size of sizes) {
 		test('a step opens the prompt it received, one section per source', async ({ page }) => {
 			const { state } = await fixture(page);
 			await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
-			const step = page.locator('#step-2');
+			const step = page.locator('#run-run-plan');
 			await expect(step).toBeVisible();
 			// Nothing of it is read or shown until it is asked for.
 			await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -368,8 +308,8 @@ for (const size of sizes) {
 			// It is asked for from the opened step; a closed line is one control.
 			await expect(step.getByRole('button')).toHaveCount(1);
 			await step.getByRole('button').first().click();
-			await step.getByRole('button', { name: 'Prompt · Implementer' }).click();
-			const sheet = page.getByRole('dialog', { name: 'Prompt · Implementer' });
+			await step.getByRole('button', { name: 'Prompt · Claude Code' }).click();
+			const sheet = page.getByRole('dialog', { name: 'Prompt · Claude Code' });
 			await expect(sheet).toBeVisible();
 			await expect(sheet.getByText('Read-only worktree')).toBeVisible();
 			// The source names are the headings, in the order the prompt was
@@ -412,7 +352,7 @@ for (const size of sizes) {
 			await page.keyboard.press('Escape');
 			await expect(page.getByRole('dialog')).toHaveCount(0);
 			// A run whose prompt was not recorded says so.
-			await page.locator('#step-3').getByRole('button', { name: 'Prompt · Implement' }).click();
+			await page.locator('#run-run-impl').getByRole('button', { name: 'Prompt · OpenCode' }).click();
 			await expect(page.getByRole('dialog')).toContainText('The prompt of this run was not recorded');
 		});
 
@@ -438,11 +378,11 @@ for (const size of sizes) {
 			await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
 			// In the step whose run it was, where it says who ran it (KUA-286);
 			// its closed line stays quiet.
-			const line = page.locator('#step-2').getByRole('button').first();
+			const line = page.locator('#run-run-plan').getByRole('button').first();
 			await expect(line).toHaveAttribute('aria-expanded', 'false');
 			await expect(line).not.toContainText('Did not update the notebook');
 			await line.click();
-			const flag = page.locator('#step-2').getByTestId('step-details').locator('[data-flag="notebook"]');
+			const flag = page.locator('#run-run-plan').getByTestId('step-details').locator('[data-flag="notebook"]');
 			await expect(flag).toHaveText('Did not update the notebook');
 			await expect(page.locator('[data-flag="notebook"]')).toHaveCount(1);
 			// The notebook says who recorded that entry, without the marker.
@@ -468,8 +408,8 @@ test("an agent cannot give its own entry Kuayle's mark", async ({ page }) => {
 	state.notebook = view;
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
-	await page.locator('#step-2').getByRole('button').first().click();
-	await expect(page.locator('#step-2').getByTestId('step-details')).toBeVisible();
+	await page.locator('#run-run-plan').getByRole('button').first().click();
+	await expect(page.locator('#run-run-plan').getByTestId('step-details')).toBeVisible();
 	const book = await openNotebook(page);
 	const done = book.getByRole('region', { name: 'Done' });
 	// Shown as the agent wrote it, with no mark of Kuayle's and no flag.
@@ -480,30 +420,22 @@ test("an agent cannot give its own entry Kuayle's mark", async ({ page }) => {
 	await expect(page.locator('[data-flag="notebook"]')).toHaveCount(0);
 });
 
-test('the runs of a step resumed within a minute are told apart', async ({ page }) => {
+test('attempts started within a minute have distinct prompts', async ({ page }) => {
 	const { state } = await fixture(page);
-	state.workflow.runs.push({
-		id: 'run-impl-b',
-		task_id: 'task-1',
-		step: 3,
-		provider: 'opencode',
-		model: 'kimi-k2',
-		status: 'running',
-		created_at: at(4),
-		started_at: at(4)
-	});
-	state.workflow.runs[1].status = 'cancelled';
+	state.runs[1].status = 'cancelled';
+	state.runs.push({ ...state.runs[1], id: 'run-impl-b', status: 'running' });
 	state.task = task({ run_id: 'run-impl-b' });
 	state.prompts['run-impl'] = { run_id: 'run-impl', recorded: true, worktree_read_only: false, sources: [{ source: 'task', channel: 'prompt', text: 'The first run' }] };
 	state.prompts['run-impl-b'] = { run_id: 'run-impl-b', recorded: true, worktree_read_only: false, sources: [{ source: 'task', channel: 'prompt', text: 'The resumed run' }] };
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
-	await page.locator('#step-3').getByRole('button', { name: 'Prompt · Implement' }).click();
+	await page.locator('#run-run-impl-b').getByRole('button', { name: 'Prompt · OpenCode' }).click();
 	const sheet = page.getByRole('dialog');
-	await expect(sheet.getByRole('tab')).toHaveText(['Implement · 1', 'Implement · 2']);
-	await expect(sheet.getByRole('tab', { name: 'Implement · 2' })).toHaveAttribute('aria-selected', 'true');
 	await expect(sheet.getByText('The resumed run')).toBeVisible();
-	await sheet.getByRole('tab', { name: 'Implement · 1' }).click();
+	await page.keyboard.press('Escape');
+	const first = page.locator('#run-run-impl');
+	await first.getByRole('button').first().click();
+	await first.getByRole('button', { name: 'Prompt · OpenCode' }).click();
 	await expect(sheet.getByText('The first run')).toBeVisible();
 });
 
@@ -513,14 +445,14 @@ test("another member's task shows no notebook and no prompt", async ({ page }) =
 	state.notebook = null;
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
-	await expect(page.locator('#step-2')).toBeVisible();
+	await expect(page.locator('#run-run-plan')).toBeVisible();
 	// No notebook tab is offered for it: the side panel's switcher lists the others.
 	const switcher = page.getByTestId('side-panel').getByRole('toolbar', { name: 'Side panels' });
 	await expect(switcher.getByRole('button', { name: 'Workflow', exact: true })).toBeVisible();
 	await expect(switcher.getByRole('button', { name: 'Notebook', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('region', { name: 'Notebook', exact: true })).toHaveCount(0);
-	await page.locator('#step-2').getByRole('button').first().click();
-	await expect(page.locator('#step-2').getByRole('article', { name: 'Plan' })).toBeVisible();
+	await page.locator('#run-run-plan').getByRole('button').first().click();
+	await expect(page.locator('#run-run-plan').getByTestId('step-details')).toBeVisible();
 	await expect(page.getByRole('button', { name: /^Prompt ·/ })).toHaveCount(0);
 	expect(state.requests).not.toContain('/notebook');
 });

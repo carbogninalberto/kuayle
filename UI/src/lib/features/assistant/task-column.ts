@@ -103,26 +103,24 @@ export function pipelineMembers(
 }
 
 export interface BudgetUse {
-	/** A pipeline counts its members' turns, a graph workflow its iterations. */
-	unit: 'turns' | 'iterations';
 	used: number;
 	/** The limit, with the extensions a person granted; absent without one. */
 	max?: number;
 }
 
 /**
- * What a task on a workflow used of its budget: its turns or iterations so
+ * What a task on a pipeline used of its budget: its turns so
  * far against the limit and each extension of it. Nothing when it has no
  * view, or no limit and nothing used.
  */
 export function budgetUse(
-	view: Pick<TaskWorkflow, 'iterations' | 'graph'> | null,
+	view: Pick<TaskWorkflow, 'iterations'> | null,
 	pipeline: PipelineDefinition | null,
 	extensions = 0
 ): BudgetUse | null {
-	if (!view) return null;
-	const limit = pipeline ? pipeline.budget?.max_turns : view.graph.budget?.max_iterations;
-	const use: BudgetUse = { unit: pipeline ? 'turns' : 'iterations', used: view.iterations ?? 0 };
+	if (!view || !pipeline) return null;
+	const limit = pipeline.budget?.max_turns;
+	const use: BudgetUse = { used: view.iterations ?? 0 };
 	if (limit && limit > 0) use.max = limit * (1 + Math.max(0, extensions));
 	else if (!use.used) return null;
 	return use;

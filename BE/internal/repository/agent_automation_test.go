@@ -277,7 +277,7 @@ func TestDeletingReferencedWorkflowPreservesRuleAndHistory(t *testing.T) {
 	f := newAutomationFixture(t)
 	w := NewWorkflowRepository(f.db)
 	implementer, reviewer := builtinIDs(t, w, f.workspace)
-	graph, err := json.Marshal(domain.ReviewLoopWorkflowGraph(implementer, reviewer))
+	graph, err := json.Marshal(domain.TeamPipeline(implementer, reviewer))
 	require.NoError(t, err)
 	workflow, err := w.CreateWorkflow(f.ctx, f.workspace, f.user, "Review", "", graph, "created")
 	require.NoError(t, err)
@@ -307,7 +307,7 @@ func TestAutomationRejectsForeignUnpublishedAndAgentlessWorkflows(t *testing.T) 
 	}
 	foreignProfiles := NewWorkflowRepository(f.db)
 	implementer, reviewer := builtinIDs(t, foreignProfiles, other.workspaceID)
-	graph, err := json.Marshal(domain.ReviewLoopWorkflowGraph(implementer, reviewer))
+	graph, err := json.Marshal(domain.TeamPipeline(implementer, reviewer))
 	require.NoError(t, err)
 	for _, id := range []uuid.UUID{
 		insert(other.workspaceID, "Private", string(graph)),

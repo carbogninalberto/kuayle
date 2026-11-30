@@ -59,7 +59,7 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 
 	// A valid update is merged and clears the problem; what was ignored is
 	// in the change log. The same file collected again changes nothing.
-	valid := notebookFile("notebook.json", `{"done":["Added the migration"],"remaining":["Wire the API"],"decisions":[{"decision":"One row per task","why":"small"}],"status":"ok"}`)
+	valid := notebookFile("notebook.json", `{"plan":{"steps":[{"title":"Wire the API"}]},"done":["Added the migration"],"remaining":["Wire the API"],"decisions":[{"decision":"One row per task","why":"small"}],"status":"ok"}`)
 	require.NoError(t, machines.recordNotebookUpdates(ctx, task.ID, []domain.AgentOutboxFile{valid}))
 	require.Equal(t, domain.NotebookRunState{Updates: 1}, state())
 	require.NoError(t, machines.recordNotebookUpdates(ctx, task.ID, []domain.AgentOutboxFile{valid}))
@@ -79,7 +79,6 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 	require.NoError(t, noteNotebook(ctx, tx, task.ID, nil,
 		domain.NotebookNote{FindingSource: domain.NotebookFindingReview, Finding: "Missing index on task_id"},
 		domain.NotebookNote{Event: "Paused by the provider's usage limit"}))
-	require.NoError(t, setNotebookPlan(ctx, tx, task.ID, "1. Add the table\n2. Wire it"))
 	require.NoError(t, tx.Commit())
 
 	// A second attempt sees what the first recorded as done.
@@ -87,7 +86,7 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"Added the migration"}, second.Done)
 	require.Equal(t, []string{"Wire the API"}, second.Remaining)
-	require.Equal(t, "1. Add the table\n2. Wire it", second.Plan.Text)
+	require.Equal(t, "Wire the API", second.Plan.Steps[0].Title)
 	require.Len(t, second.Findings, 1)
 	require.Equal(t, domain.NotebookFindingReview, second.Findings[0].Source)
 	// What Kuayle ignored in the update is said in the notebook, once, for
@@ -99,18 +98,17 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 
 	shown, err = repo.Notebook(ctx, task.WorkspaceID, task.ID)
 	require.NoError(t, err)
-	require.Equal(t, 3, shown.Revision)
-	require.Len(t, shown.History, 3)
-	plan, kuayle, agent := shown.History[0], shown.History[1], shown.History[2]
+	require.Equal(t, 2, shown.Revision)
+	require.Len(t, shown.History, 2)
+	kuayle, agent := shown.History[0], shown.History[1]
 	require.Equal(t, domain.NotebookAuthorAgent, agent.Author)
-	require.ElementsMatch(t, []string{"decisions", "done", "remaining", "events"}, agent.Sections)
+	require.ElementsMatch(t, []string{"plan", "decisions", "done", "remaining", "events"}, agent.Sections)
 	require.Contains(t, agent.Summary, `unknown field "status" ignored`)
 	require.Equal(t, task.RunID, *agent.RunID)
 	require.EqualValues(t, claimed.Generation, *agent.Generation)
 	require.Nil(t, agent.UserID)
 	require.Equal(t, domain.NotebookAuthorKuayle, kuayle.Author)
 	require.ElementsMatch(t, []string{"events", "findings"}, kuayle.Sections)
-	require.Equal(t, []string{"plan"}, plan.Sections)
 
 	// The attempt ended with a refused update last: Kuayle records its final
 	// message itself, marked as its own, and the run carries the note. The
@@ -129,7 +127,7 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 	require.Contains(t, closed.Done[1], "Wired the API and ran the tests.")
 	shown, err = repo.Notebook(ctx, task.WorkspaceID, task.ID)
 	require.NoError(t, err)
-	require.Equal(t, 4, shown.Revision)
+	require.Equal(t, 3, shown.Revision)
 	require.Equal(t, domain.NotebookAuthorKuayle, shown.History[0].Author, "written by Kuayle, not by the agent")
 	require.Equal(t, []string{"done"}, shown.History[0].Sections)
 
@@ -141,10 +139,6 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, note, handoff.NotebookProblem)
 	require.False(t, handoff.NoFinalMessage)
-	run, err := repo.WorkflowRun(ctx, *claimed)
-	require.NoError(t, err)
-	require.Equal(t, note, run.NotebookNote)
-
 	// An attempt is asked once, also across a manager restart.
 	first2, err := machines.MarkClosingAsked(ctx, task.RunID)
 	require.NoError(t, err)
@@ -201,44 +195,6 @@ func TestUncollectedNotebookUpdateIsNotTheAgentsOmission(t *testing.T) {
 	require.NoError(t, machines.ResetNotebookState(ctx, task.RunID))
 	require.Equal(t, domain.NotebookRunState{}, state())
 	require.NoError(t, machines.ClearWorktreeReadOnly(ctx, task.RunID))
-}
-
-// A re-plan or a failed planning step does not keep the old plan's steps;
-// the steps the planning attempt itself wrote stay with its plan.
-func TestNotebookPlanStepsFollowThePlan(t *testing.T) {
-	db, repo, ctx, task, fixture := taskRecoveryFixture(t)
-	claimed := prepareTaskStart(t, db, repo, ctx, task, fixture)
-	machines := fixture.repository
-	plan := func(text string) {
-		t.Helper()
-		tx, err := db.Beginx()
-		require.NoError(t, err)
-		require.NoError(t, setNotebookPlan(ctx, tx, task.ID, text))
-		require.NoError(t, tx.Commit())
-	}
-	steps := notebookFile("notebook.json", `{"plan":{"steps":[{"title":"Add the table","files":["a.sql"]}]}}`)
-	require.NoError(t, machines.recordNotebookUpdates(ctx, task.ID, []domain.AgentOutboxFile{steps}))
-	plan("1. Add the table")
-	notebook, err := repo.AttemptNotebook(ctx, *claimed)
-	require.NoError(t, err)
-	require.Len(t, notebook.Plan.Steps, 1, "the planner's own steps stay")
-
-	// Another attempt plans again without writing steps.
-	_, err = db.Exec(`UPDATE agent_tasks SET run_id=gen_random_uuid(),generation=generation+1 WHERE id=$1`, task.ID)
-	require.NoError(t, err)
-	plan("1. Do it differently")
-	notebook, err = repo.AttemptNotebook(ctx, *claimed)
-	require.NoError(t, err)
-	require.Equal(t, "1. Do it differently", notebook.Plan.Text)
-	require.Empty(t, notebook.Plan.Steps)
-
-	// A failed planning step leaves neither text nor steps.
-	require.NoError(t, machines.recordNotebookUpdates(ctx, task.ID, []domain.AgentOutboxFile{steps}))
-	plan("")
-	notebook, err = repo.AttemptNotebook(ctx, *claimed)
-	require.NoError(t, err)
-	require.Empty(t, notebook.Plan.Text)
-	require.Empty(t, notebook.Plan.Steps)
 }
 
 // What a person tells the task is kept apart from what agents wrote, with

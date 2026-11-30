@@ -317,7 +317,7 @@ func startForLiveMessage(ctx context.Context, tx *sqlx.Tx, task *domain.AgentTas
 	if err = forgetWorkflowPause(ctx, tx, task, &actor); err != nil {
 		return err
 	}
-	if err = retryWorkflow(ctx, tx, task, actor); err != nil {
+	if err = retryPipeline(ctx, tx, task); err != nil {
 		return err
 	}
 	return transitionAgentTask(ctx, tx, task, "queued", liveStartedReason, &actor)

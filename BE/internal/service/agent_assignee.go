@@ -52,6 +52,8 @@ type agentProfileSeeder interface {
 	EnsureBuiltinProfiles(ctx context.Context, ws uuid.UUID) error
 }
 
+type workflowPolicy func(context.Context, uuid.UUID, domain.AgentProfile) error
+
 // AgentAssigneeService makes agent profiles first-class members: they are
 // assigned to issues and mentioned in comments. It grants nothing. Every
 // task an agent runs is created through the same path as chat delegation,

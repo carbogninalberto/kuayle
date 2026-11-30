@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/kuayle/kuayle-backend/internal/domain"
-	"github.com/kuayle/kuayle-backend/internal/repository"
 )
 
 // pauseForProviderCredit pauses an attempt the provider refused because the
@@ -47,22 +46,4 @@ func modelNotFoundReason(task domain.AgentTask, model string) string {
 		hint = "Set a model it offers on the agent's profile in Settings → Agents, then retry the task with that model"
 	}
 	return domain.TaskFailureReason(domain.FailureProvider, named+". "+hint)
-}
-
-// reviewModelNotFound reports whether a reviewer step's review task failed
-// because the provider does not offer the reviewer's model.
-func reviewModelNotFound(review *repository.WorkflowReview) bool {
-	return review.State == "failed" && review.FailureRule != nil && *review.FailureRule == domain.FailureRuleModelNotFound
-}
-
-// failForReviewer fails a workflow whose reviewer step cannot run because the
-// provider does not offer the reviewer's model (KUA-218), with the review
-// task's reason, which names the model and where it is set. The reviewer's
-// agent_failed edge would start the same review with the same model again.
-func (w *WorkflowRunner) failForReviewer(ctx context.Context, task domain.AgentTask, node domain.WorkflowNode, cause string) error {
-	reason := domain.WorkflowReasonPrefix + node.Label + " cannot review · " + cause
-	apply := repository.WorkflowApply{Sequence: task.WorkflowSequence, Version: task.WorkflowVersionID, Hold: true, FailureClass: domain.FailureProvider,
-		Entry: repository.WorkflowEntry{Kind: repository.WorkflowEnterFail, Reason: truncateRunes(reason, 2000)}}
-	_, err := w.tasks.ApplyWorkflow(ctx, task, apply)
-	return err
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -678,77 +677,10 @@ func (s *WorkflowService) Validate(ctx context.Context, ws uuid.UUID, raw json.R
 	if _, _, err := s.access(ctx, ws); err != nil {
 		return nil, err
 	}
-	return s.graphIssues(ctx, ws, raw)
-}
-
-// Warnings are the problems of a graph that do not stop it from being saved
-// or run (domain.WorkflowWarnings): today, a planning profile on a step
-// whose name or prompt tells it to implement. A graph that cannot be read
-// has none; Validate reports why it cannot.
-func (s *WorkflowService) Warnings(ctx context.Context, ws uuid.UUID, raw json.RawMessage) ([]domain.WorkflowIssue, error) {
-	if _, _, err := s.access(ctx, ws); err != nil {
-		return nil, err
+	if domain.WorkflowKind(raw) != domain.WorkflowKindPipeline {
+		return nil, ErrGraphWorkflowsRemoved
 	}
-	graph, err := domain.ParseWorkflowGraph(raw)
-	if err != nil {
-		var invalid *domain.WorkflowInvalidError
-		if errors.As(err, &invalid) {
-			return []domain.WorkflowIssue{}, nil
-		}
-		return nil, err
-	}
-	profiles, err := s.repo.ActiveProfiles(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	return domain.WorkflowWarnings(*graph, profiles), nil
-}
-
-// graphIssues is every problem of a graph: its structure
-// (domain.ValidateWorkflowGraph) and each agent step whose profile cannot
-// start a task, reported on that step with the step and profile named.
-func (s *WorkflowService) graphIssues(ctx context.Context, ws uuid.UUID, raw json.RawMessage) ([]domain.WorkflowIssue, error) {
-	if domain.WorkflowKind(raw) == domain.WorkflowKindPipeline {
-		return s.pipelineIssues(ctx, ws, raw)
-	}
-	graph, err := domain.ParseWorkflowGraph(raw)
-	if err != nil {
-		var invalid *domain.WorkflowInvalidError
-		if errors.As(err, &invalid) {
-			return invalid.Issues, nil
-		}
-		return nil, err
-	}
-	profiles, err := s.repo.ActiveProfiles(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	issues := domain.ValidateWorkflowGraph(*graph, profiles)
-	if s.tasks == nil {
-		return issues, nil
-	}
-	reasons := map[uuid.UUID]string{}
-	for _, node := range graph.Nodes {
-		if node.ProfileID == nil {
-			continue
-		}
-		profile, ok := profiles[*node.ProfileID]
-		if !ok {
-			continue
-		}
-		reason, checked := reasons[profile.ID]
-		if !checked {
-			if reason, err = s.tasks.profileProblem(ctx, ws, profile); err != nil {
-				return nil, err
-			}
-			reasons[profile.ID] = reason
-		}
-		if reason != "" {
-			issues = append(issues, domain.WorkflowIssue{Code: "unusable_profile", NodeID: node.ID,
-				Message: fmt.Sprintf("%s: the profile %q cannot start a task: %s", strings.TrimSpace(node.Label), profile.Name, reason)})
-		}
-	}
-	return issues, nil
+	return s.pipelineIssues(ctx, ws, raw)
 }
 
 // requireStartable refuses a graph that has problems, with all of them, as a
@@ -758,7 +690,7 @@ func (s *WorkflowService) requireStartable(ctx context.Context, ws uuid.UUID, ra
 	if err := s.tasks.pipelineRefusal(raw); err != nil {
 		return err
 	}
-	issues, err := s.graphIssues(ctx, ws, raw)
+	issues, err := s.pipelineIssues(ctx, ws, raw)
 	if err != nil {
 		return err
 	}
@@ -783,12 +715,9 @@ func (s *WorkflowService) Audit(ctx context.Context, ws uuid.UUID, entity string
 // task's Agents panel. A task without a workflow version shows the Standard
 // graph with its state placed on it.
 type TaskWorkflow struct {
-	WorkflowID string `json:"workflow_id"`
-	Name       string `json:"name"`
-	Version    int    `json:"version"`
-	// LatestVersion is the newest version of the task's workflow; above
-	// Version, the task can be moved to it.
-	LatestVersion  int                   `json:"latest_version"`
+	WorkflowID     string                `json:"workflow_id"`
+	Name           string                `json:"name"`
+	Version        int                   `json:"version"`
 	Builtin        bool                  `json:"builtin"`
 	Graph          json.RawMessage       `json:"graph"`
 	Node           string                `json:"node"`
@@ -815,10 +744,6 @@ type TaskWorkflow struct {
 	PausedAt     *time.Time                  `json:"paused_at,omitempty"`
 	PauseRequest *string                     `json:"pause_request,omitempty"`
 	Pauses       []domain.WorkflowPauseEvent `json:"pauses"`
-	// ShipMerge is set while the task waits at its workflow's ship approval
-	// and approving it (or accepting the task) merges the pull request
-	// (KUA-216).
-	ShipMerge bool `json:"ship_merge,omitempty"`
 }
 
 // TaskWorkflow reads a task's workflow view. summariesSince, when set, leaves
@@ -834,6 +759,9 @@ func (s *WorkflowService) TaskWorkflow(ctx context.Context, ws, id uuid.UUID, su
 		return nil, err
 	}
 	if out.Usage, err = s.tasks.Repo.Usage(ctx, ws, id); err != nil {
+		return nil, err
+	}
+	if out.Steps, err = s.tasks.Repo.WorkflowSteps(ctx, ws, id); err != nil {
 		return nil, err
 	}
 	if !task.RunsWorkflow() {
@@ -853,21 +781,12 @@ func (s *WorkflowService) TaskWorkflow(ctx context.Context, ws, id uuid.UUID, su
 	}
 	cursor := task.Cursor()
 	out.WorkflowID, out.Name, out.Version, out.Graph = w.ID.String(), w.Name, version.Version, version.Graph
-	// A newer version the task could be moved to (KUA-130); an archived
-	// workflow offers none.
-	out.LatestVersion = version.Version
-	if w.ArchivedAt == nil && w.LatestVersion > version.Version {
-		out.LatestVersion = w.LatestVersion
-	}
 	if w.BuiltinKey != nil {
 		out.WorkflowID, out.Builtin = domain.StandardWorkflowID, true
 	}
 	out.Node, out.Visits, out.Iterations, out.Sequence = cursor.Node, cursor.Visits, cursor.Iterations, task.WorkflowSequence
 	if task.WorkflowStatus != nil {
 		out.Status = *task.WorkflowStatus
-	}
-	if out.Steps, err = s.tasks.Repo.WorkflowSteps(ctx, ws, id); err != nil {
-		return nil, err
 	}
 	if out.Pauses, err = s.tasks.Repo.WorkflowPauses(ctx, ws, id); err != nil {
 		return nil, err
@@ -883,17 +802,6 @@ func (s *WorkflowService) TaskWorkflow(ctx context.Context, ws, id uuid.UUID, su
 			return nil, err
 		}
 		out.CanDecide = task.WorkflowPausedAt == nil && workflowDecider(out.Status, access.UserID, task.CreatorID, role)
-		// An approved merge in progress decides the step; nobody else does.
-		for _, step := range out.Steps {
-			if step.Sequence == task.WorkflowSequence && mergeActive(step) {
-				out.CanDecide = false
-			}
-		}
-	}
-	if runner := s.tasks.Workflow(); runner != nil {
-		if out.ShipMerge, err = runner.ShipMergeWaiting(ctx, *task); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }
@@ -913,10 +821,5 @@ func (s *WorkflowService) Decide(ctx context.Context, ws, id uuid.UUID, sequence
 	if s.tasks.Workflow() == nil {
 		return nil, ErrWorkflowDecision
 	}
-	// A pipeline's tick takes its decisions; the runner refuses any other
-	// task it cannot decide with the reason it finds.
-	if task, err := s.tasks.Repo.WorkflowDecisionTask(ctx, ws, id); err == nil && task.Pipeline {
-		return s.tasks.decidePipeline(ctx, ws, id, sequence, decision)
-	}
-	return s.tasks.Workflow().Decide(ctx, ws, id, sequence, decision)
+	return s.tasks.decidePipeline(ctx, ws, id, sequence, decision)
 }

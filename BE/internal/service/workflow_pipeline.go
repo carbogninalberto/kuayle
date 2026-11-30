@@ -49,8 +49,7 @@ func (s *AgentTaskService) pipelineRefusal(raw []byte) error {
 	return nil
 }
 
-// startablePipeline checks a pipeline a task starts on, as runnableWorkflow
-// checks a graph: valid with the workspace's active profiles, and every role
+// startablePipeline checks a pipeline a task starts on, against the workspace's active profiles, and every role
 // and the lead allowed by the workspace policy. It returns the writer's
 // profile, whose harness and model the first turn runs.
 func (s *AgentTaskService) startablePipeline(ctx context.Context, ws uuid.UUID, version *domain.WorkflowVersion) (*domain.Pipeline, domain.AgentProfile, error) {
@@ -139,7 +138,7 @@ func (s *WorkflowService) pipelineIssues(ctx context.Context, ws uuid.UUID, raw 
 
 // pipeline is the pipeline a task runs and the profiles of the workspace
 // (archived ones too, for the roles that pinned them).
-func (w *WorkflowRunner) pipeline(ctx context.Context, task domain.AgentTask) (*domain.Pipeline, map[uuid.UUID]domain.AgentProfile, error) {
+func (w *PipelineRunner) pipeline(ctx context.Context, task domain.AgentTask) (*domain.Pipeline, map[uuid.UUID]domain.AgentProfile, error) {
 	if !task.Pipeline || task.WorkflowVersionID == nil {
 		return nil, nil, ErrInvalidOperation
 	}

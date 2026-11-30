@@ -215,7 +215,7 @@ harness cannot push or open pull requests itself, and the attempt's container
 has no git identity. An implementing attempt's prompt says so ("Publishing:
 Kuayle commits and pushes for you…", `publicationLine`): leave the changes
 uncommitted, do not report the missing identity or token as a problem, and end
-with a final message. A planning step and a review do not get the line. In `publishing`, the worker
+with a final message. Reviews use their own prompt. In `publishing`, the worker
 queues one `publication` step (sequence 1) and a `publish_agent` operation in the
 fenced task transaction under the workspace and machine locks. The manager
 re-verifies the same phase authority (task still `publishing`, current run,
@@ -232,8 +232,7 @@ When the remote branch advances, a clean checkout fast-forwards to its tip.
 Pending edits are committed locally first and merged with that tip. A conflict
 leaves the saved commit, unmerged files and merge state in the checkout.
 The publication detail names the affected files, and the next agent receives
-that detail and instructions to resolve and stage them. A configurable workflow
-returns to its implementing step within its visit and iteration budgets. The
+that detail and instructions to resolve and stage them. A pipeline records a publication fact for its next tick. The
 Standard flow queues one repair attempt. If the next publication is also
 blocked, it waits for a person with the latest reason.
 When the agent rebased its own branch and GitHub's tip still matches the
@@ -319,11 +318,8 @@ reviewable, with the summary "The agent made no changes against `<base>`;
 nothing to publish. The work may already be merged, or the run only produced a
 summary." (the base named from the task's checkout). The Standard flow blocks
 the task with that reason, so a person can retry it with new instructions;
-in a [configurable workflow](#configurable-workflows) it is the publish step's
-`no_changes` outcome, which by default completes the task. A completed task
-cannot be retried or given a follow-up (retry accepts only failed, blocked and
-awaiting-review tasks): to continue a proposal-only task that ended this way,
-delegate the issue again. Either way the run and its agent summary are kept.
+a pipeline records the skipped publication as a fact for the phase owner.
+The run and its agent summary remain available.
 
 The same check then runs on GitHub's task branch, when it exists. If that
 branch still has changes against the base, an earlier iteration published work
@@ -499,7 +495,7 @@ branch's upstream, the token-less credential helper of people's
 terminals) is written as data. That helper hands `GITHUB_TOKEN` only to
 `https://github.com`, so a person's own `git fetch` in a checkout an agent
 redirected sends it nowhere else. The diff Kuayle records after a run and the
-fingerprint taken around a planning step stage the worktree into a throwaway
+fingerprint of a read-only worktree stage the worktree into a throwaway
 index the same way. See [security audit KS-39](../../SECURITY_AUDIT.md#ks-39--checkout-leaked-the-repository-token-critical).
 
 ## Agent sandboxing
@@ -758,7 +754,7 @@ the webhook and the task worker: one read per commit at a time, at most four
 at once, each within 60 seconds and with up to five job logs.
 `RecordCIDetails` then stores the summary that says more (an empty or
 cut-short read never replaces a fuller one) on every waiting CI signal of that
-commit in that repository, clears the flag, wakes a workflow waiting on CI and
+commit in that repository, clears the flag and
 requests the follow-ups the flag held back. While it is set, the signal's
 follow-up is not requested, neither by the webhook, a redelivery nor the
 recovery loop, for at most three minutes from the signal (`domain.CIFailureDetailsWait`);
@@ -770,64 +766,9 @@ fences in GitHub's text are broken up so it cannot close them. Without a
 summary they say Kuayle could not read the failed checks and that the link
 needs GitHub access.
 
-A workflow's CI step fails on a failed suite the webhook reported, also when
-the runner or network caused it: an `infrastructure` suite never sends a
-Standard follow-up, but in a workflow it is "checks failed" like any other,
-and the step's detail adds that CI failed on the runner and may need to be
-run again, naming the evidence. While a failed suite's details are still being
-read the step waits for them (checking every 15 seconds, at most three
-minutes from the signal) and starts the read again if none is running, for
-example after a restart. Its detail, which is also the next agent's
-`{{failing_checks}}` and the notebook's CI finding, names each failed suite
-with its link and its fenced summary, shortened so the whole detail fits one
-notebook finding. A failed check run GitHub lists without a webhook (the
-step reads the commit's whole check list) gets the same details (KUA-215): the
-step records on itself that it waits (`agent_task_workflow_steps.ci`,
-migration 175), then asks for the same background read of the commit's failed
-checks, and `RecordCIDetails` stores what it found on every open CI step of
-that commit in that repository and wakes it, as for a signal. The step waits
-for it at most three minutes, then names each failed check with its link and,
-once, the fenced summary of the commit's failed checks; without one it says
-Kuayle could not read them, as before. The suites a CI step reads are only
-those its attempt's webhooks reported for the commit it published
-(`head_sha`): a suite of an earlier commit says nothing about this one.
-
-### Workflow CI on an unchanged commit
-
-A CI step judges the commit the task published once (KUA-215). It records
-what it judged on its step (`agent_task_workflow_steps.ci`: the commit, the
-failed checks it saw, the details read and any re-run), so a later CI step on
-the same commit knows the failures it already judged. This matters when the
-work comes back to CI without a new commit: an agent that found the failure
-flaky and changed nothing publishes the same head again, and before KUA-215
-the next CI step failed again within seconds on the same Actions run, until
-the iteration budget ran out (KUA-185).
-
-- When an earlier CI step of the task failed on the commit, the step reads
-  GitHub's whole check list. What still runs is waited for, and CI that now
-  passes passes (`checks_passed`, saying the commit failed CI before).
-- Otherwise the old failures are no new result. The first time, Kuayle asks
-  GitHub to run the failed jobs again (`rerun-failed-jobs` for each Actions run
-  among the failed checks, as the workspace's GitHub App with a token that only
-  has **Actions: write**) and records the request on the step; the step polls
-  every minute. A check's identity is its link, and an Actions job run again
-  gets a new one, so the jobs that failed before are not taken as the re-run's
-  result; GitHub gets ten minutes to start them.
-- CI that still fails on that commit pauses the workflow for a person
-  (`blocked`, workflow `paused`) with "No changes were made since CI failed on
-  `<commit>`, and CI still fails on `<checks>`" instead of sending the same
-  failure back. The CI step closes as `checks_failed` with its detail, and the
-  transition it would take is recorded without being entered. Continuing takes
-  it with the failing checks (not the pause's reason) as `{{failing_checks}}`;
-  stopping fails the task. A later unchanged attempt does not run the jobs a
-  second time: the workflow pauses again at once. A transition that ends the
-  workflow, or a limit, is taken as usual.
-- When the jobs cannot run again (no failed check is an Actions job, the
-  workspace turned pull request actions off, the app lacks Actions write) the
-  workflow pauses at once with that reason; a person can run them on GitHub and
-  continue. GitHub that cannot be reached is asked again five minutes later.
-
-A new commit is judged as usual: its failure goes back to the agent.
+A pipeline reports failing checks for its published head as a room fact, with
+the check names, links and bounded summaries. The [tick](#pipeline-tick)
+can rerun failed GitHub Actions jobs on that head.
 
 ### Kuayle issue comments
 
@@ -887,8 +828,7 @@ blocking the others.
 Kuayle itself merges only what a person approved, through one mechanism
 (`mergeGate.merge` in `BE/internal/service/assistant_merge_gate.go`): an approved
 `merge_pull_request`, the merge step of `ship_pull_request` (both through
-`AssistantApprovals.mergeApproved`), and a workflow's ship approval or the merge
-step right after it ([merging from a workflow](#merging-from-a-workflow)). CI
+`AssistantApprovals.mergeApproved`), and the guarded merge in a [pipeline](#pipeline-tick). CI
 checks the pull request head, not a merge with its base, so a head without the
 base's newest commits was never tested with them: two pull requests that each
 added migration 162 merged green one after the other and broke `main`
@@ -954,8 +894,7 @@ they can still see (the repository shares `ownTaskRows`/`ownTaskVisible` with
 - `ci`: `failing` when a check suite reported on the head failed, `passing`
   when one passed and none failed, empty otherwise. Suites report only when they
   finish, so `passing` can hide one still running.
-- `approved_at`: when a person approved the merge Kuayle is carrying out now (an
-  unfailed merge wait on the current workflow step, or an assistant
+- `approved_at`: when a person approved the merge Kuayle is carrying out now (an assistant
   `merge_pull_request` waiting for checks). For a task on a
   [pipeline](#team-workflows) it is the owner's approval the tick
   holds for the board's head (KUA-293): `pipeline_state` has an approval, and
@@ -1014,141 +953,6 @@ migration versions once a head contains both. Kuayle merges on no other forge;
 `domain.ForgePublisher` documents the rule and an `UpdateMergeRequestBranch`
 capability for a future implementation.
 
-### Merging from a workflow
-
-A workflow merges its task's pull request when a person approves its **ship
-approval** (KUA-209): an approval whose approved transition (or its `else`
-without one) leads straight to a `done` end or to a `merge` step, or (KUA-216)
-leads through agent steps that plan or change code, each finishing into the
-next, to a `done` end while a CI check's `checks_passed` transition leads to
-the approval (`WorkflowGraph.ShipApproval`). The CI condition tells a go-ahead
-to ship from a plan's approval, which also leads to agents. The runner
-(`BE/internal/service/workflow_merge.go`) uses the merge mechanism above.
-
-- **Entering the ship approval** Kuayle marks a draft pull request ready for
-  review (audited `pull_request.marked_ready_by_workflow`) and brings a branch
-  behind its base up to date (`pull_request.branch_updated_by_workflow`); the
-  step's reason says so. A branch that conflicts with its base leaves the
-  approval at once with `branch_conflict`, an outcome no transition names: the
-  work goes back to the first step that changes code (`WorkflowGraph.SendBack`),
-  as an iteration counted and limited like any other, with Kuayle's instruction
-  to merge the base and resolve the conflicts ahead of the step's prompt
-  (publication never force-pushes, so the base is merged rather than rebased).
-- **Before each agent review** a branch behind its base is brought up to date
-  the same way, and a conflicting one goes back as `review_changes_requested`
-  with that instruction; the reviewer's visit limit and the budget stop a loop.
-- **While a CI step waits for checks** (KUA-260) it reads the pull request
-  first (`readBranchFacts`, without its CI). A conflict or a migration
-  collision leaves the step at once with `branch_conflict` and goes back as
-  above, instead of the step waiting for checks that never start until it
-  times out. A branch behind its base that merges cleanly is brought up to
-  date, pinned to the commit the step judges, within the bound below; the
-  step then judges CI on the new head once it is verified as merges of the
-  base into the published commit (recorded on the step's `ci` as `head`,
-  `update_of` and `updates`), and the ship merge accepts that head as Kuayle's
-  update. A fact GitHub has not reported changes nothing; CI that already
-  passed or failed decides as before.
-- **A CI step judges Kuayle's update, not the stale commit** (KUA-264). When
-  the pull request's head is a verified update of the published commit (an
-  earlier step brought it up to date), the CI step judges that head from its
-  first pass, never the published commit's older CI. So CI that failed on the
-  update carries over: when the work comes back without a new commit, the
-  next CI step judges the same update, runs its failed jobs again once and
-  then pauses for a person, as for any unchanged commit.
-- **While a step waits** (a running review, a ship approval, a merge step
-  waiting for a person; KUA-264) each wake reads the pull request again
-  (`followBase`) and does what entering a ship approval does, without marking
-  a draft ready again: a branch behind its base is brought up to date, and a
-  conflict or a migration collision leaves the step with `branch_conflict`
-  and goes back as above (a running review is cancelled). A push to the base
-  wakes waiting runs (KUA-257); a step's timeout and the budget wake it too.
-  Each pass acts only on what GitHub reports then, so a wake on a branch
-  already up to date changes nothing.
-- **One bound before the approval, one for the merge** (KUA-264, KUA-277).
-  The CI step and entering or waking a step count the updates of the
-  published commit from the commits themselves (the chain of verified merges
-  of the base on top of it, `verifiedUpdates`): none of them makes a fourth
-  (`maxMergeUpdates`), and none updates a head someone else pushed, which the
-  merge would refuse. A branch that falls behind once more after that stays
-  behind until a person approves. The approved merge then has its own three
-  updates, counted from the head the person approved: its first pass pins
-  that head (`mergeGate.pin`), taking the published commit plus Kuayle's
-  verified updates of it made before the approval, however many (at most
-  `maxUpdateChain`, 12, which bounds what one pass reads from GitHub), and
-  records them as `pinned_updates` on the merge, outside its bound. So a busy
-  base that used every update before the approval no longer strands it: the
-  merge brings the branch up to date and merges it once green, with no
-  person. A fourth move after the approval ends the merge with "fell behind
-  again after Kuayle brought it up to date 3 times", for a person; approving
-  again starts another three from the head then. A head someone else pushed,
-  before or after the approval, is still refused.
-- **The step says why** (KUA-265). What a step does because of what Kuayle
-  read about the branch is stored with the step as `ci.branch`
-  (`domain.WorkflowBranchRecord`, no migration: any step's `ci` column can
-  carry it): the action (`updated`, `update_limit`, `conflict`,
-  `migration_collision`, `judged_update`, `merge_refused` with its refusal)
-  and the facts it acted on (pull request, head, base, commits behind,
-  conflict, migration collision, and CI on the head for a merge). The CI step
-  stores it in its CI record; a waiting step stores it with its wake-up
-  (`RecordWorkflowBranch`, fenced by the worker lease) or as it closes; an
-  approved merge's refusal stores it next to the merge, as do the conflict and
-  collision send-backs. The same decision on the same facts is not stored
-  again. The step's detail in the agent view shows it as a sentence built
-  from the facts. A refusal at a done end, which fails the task, keeps only
-  its reason.
-- **Approving** records the merge on the step that carries it out
-  (`agent_task_workflow_steps.merge`, migration 171) with the approver and the
-  commit the task published: on the approval itself when it leads to `done`, or
-  on the merge step it leads to. The worker merges as the approver
-  (re-checked as the task's creator or an owner/admin who can see it, like a
-  decision) once every gate passes. The head it merges is the published commit
-  or a chain of Kuayle's verified updates of it (any made before the approval,
-  then at most three of the merge's own); anything else pushed to the branch
-  was not approved and is refused. A branch Kuayle updates waits for the
-  new head's checks, polled every minute, as above. Kuayle's merge completes the
-  task, so the workflow reaches done only through it.
-- **A merge that cannot happen** (failing checks, a head someone else pushed,
-  a refusal by GitHub, the two-hour wait running out) keeps the task on that
-  step with the reason as its reason and in the step's merge, and tells the
-  creator a person is needed again; approving again retries, denying follows
-  the denied transition. A branch that now conflicts with its base, or shares
-  a migration version with it, goes back to the step that changes code at once
-  with `branch_conflict` instead (KUA-264), as entering the approval does. While a merge runs nobody decides the step
-  (`can_decide` is false) and its timeout does not fire.
-- **A ship approval before agent steps** (KUA-216; the graph of KUA-171:
-  `ci → ship → agent step → done`) is entered the same way. Approving records
-  the merge on the approval, marked `deferred` and pinned to the published
-  commit and its pull request, and the agent steps run as iterations. Their
-  attempts publish no pull request of their own, so the pin keeps the one to
-  merge. The `done` end they reach does not complete the task at once: it
-  stays open in `awaiting_review`, carrying the merge
-  (`AgentTaskRepository.DeferredShipMerge` finds it while only agent steps
-  followed the approval; once the work left them, the approval no longer
-  covers what ships and the end completes as usual). The worker merges as the
-  approver; the merge may take a head the agent steps added commits to, when
-  the approved commit is still in its history (GitHub's comparison), and only
-  once that head's checks pass. Merging completes the task on the end (a held
-  completion: the step closes as `done` with the merge as its detail). Nobody
-  decides at an end, so a merge refused there (a head that no longer contains
-  the approved commit, failing checks, the wait running out) fails the task
-  with the reason; a person retries it or merges on GitHub. A pull request a
-  person merges on GitHub while the end waits completes the task there, since
-  the merge webhook only completes tasks whose attempt published the pull
-  request. Commits someone
-  else pushes while the agent steps run are merged with theirs when they build
-  on the approved commit and pass CI: the approval was given knowing agent
-  steps follow it.
-- **Accept at the ship approval** (KUA-216): `POST /agent-tasks/:taskId/accept`
-  on a task waiting at its ship approval approves it, exactly as approving
-  does, and answers with the task still
-  in `awaiting_review` while Kuayle merges; the task is done only after the
-  merge. A repeated Accept while it merges returns the task. The task card and
-  the approval say so (`ship_merge` on the task's workflow view).
-
-A merge step reached any other way waits for a person to merge (ship from chat
-or merge on GitHub), as before; graphs with a merge step after the approval
-merge once, at that step.
-
 ## Accepting without merge
 
 A task in `awaiting_review` can be accepted in Kuayle when its work is good
@@ -1166,9 +970,7 @@ auto-close rules are not applied on acceptance.
 
 - `POST /agent-tasks/:taskId/accept` with `{"generation": N}` (the attempt the
   user reviewed; unknown fields are rejected) is for the task's creator, under
-  the ordinary task authorization; it answers 200 with the completed task. On a
-  task waiting at its workflow's ship approval it approves instead and Kuayle
-  merges (see [merging from a workflow](#merging-from-a-workflow), KUA-216).
+  the ordinary task authorization; it answers 200 with the completed task.
   Other users get 404 like every task route, a stale generation or a task not
   awaiting review gets 409 `TASK_CONFLICT`. Repeating an acceptance of the same
   attempt returns the completed task again and changes nothing. A task
@@ -1180,8 +982,7 @@ auto-close rules are not applied on acceptance.
   repository re-checks role, issue team visibility and the generation under
   the issue and task locks. An admin's acceptance never returns the creator's
   private task payload. A repeated or resumed approval converges on the same
-  completed task. The request is to accept without merging and its card says
-  so, so it never merges, also at a ship approval.
+  completed task.
 
 Because merge completion only considers tasks still in `awaiting_review`, a
 later merge webhook or the merge reconciler finding the accepted pull request
@@ -1282,15 +1083,12 @@ check out the commit detached (its objects are in the machine's repository
 cache after the checkout's fetch), review `git diff origin/<base>...HEAD`, not
 change anything, and end with `Verdict: approve | request_changes | comment`
 and a Markdown list of findings. After the requester's focus it says that CI
-is judged separately (by a workflow's CI step, or the people who merge), and
+is judged separately (by the pipeline checks or the people who merge), and
 that the reviewer must not request changes because of CI it cannot see, a run
 on an earlier commit, or a run on this commit that has not finished (KUA-206).
 It then gives what Kuayle knew about CI on the reviewed commit when the review
-was queued: a workflow's reviewer step reads every check run and status of
-the commit from GitHub (five seconds at most) and lists each as passed,
-failed or pending; a requested review, or a step that could not read GitHub,
-lists the check suites webhooks recorded for that commit (`head_sha`) and says
-the list is not complete. Check names are fenced as untrusted text. Without
+was queued. The review lists the check suites webhooks recorded for that
+commit (`head_sha`) and says the list is not complete. Check names are fenced as untrusted text. Without
 any of that the prompt says CI on the commit is unknown and not to block on
 it; with checks still running, that they are no reason to request changes;
 with a failed check, that it supports a finding only when the reviewer can tie
@@ -1302,8 +1100,7 @@ in one fenced transaction. An answer without a verdict it can read fails the
 review instead, in the same transaction, through the usual runtime cleanup,
 with the reason `Agent failure: the reviewer's answer had no verdict`; no
 verdict, findings, lesson or pull request comment is recorded for it (KUA-227).
-A workflow's reviewer step then leaves on `agent_failed` with that reason,
-never as an approval. Every review transition emits `task.review_updated` to the
+Every review transition emits `task.review_updated` to the
 reviewed task's conversation, so its card refreshes.
 
 If the user asked to post, the comment becomes due once the review completes.
@@ -1392,14 +1189,13 @@ found no space (`database or disk is full`, `SQLITE_FULL`, `ENOSPC`,
 `no space left on device`, `disk quota exceeded`) is `platform` with rule
 `disk_full`, not the agent's `harness_error`. A provider account without credit
 (rule `provider_credit`) pauses the task and a model the provider does not
-offer (rule `model_not_found`) fails it; both are `provider` and neither goes
-through a workflow's `agent_failed` edge (see
+offer (rule `model_not_found`) fails it; both have class `provider` (see
 [Provider credit and unknown models](#provider-credit-and-unknown-models)).
 
 A run classified as `platform` with rule `pid_limit` or `manager_restart`
 (see [Machine manager restarts](#machine-manager-restarts)) is retried on the
 same step. After runtime cleanup, a new generation and run ID continue the
-native session when available. The step keeps its workflow visit and iteration.
+native session when available. A pipeline keeps its current phase and iteration.
 The task and notebook record the interruption and retry count. After a PID-limit
 crash, the handoff tells the agent to continue from the worktree with fewer
 parallel workers. A step gets up to three automatic retries
@@ -1671,9 +1467,8 @@ message, so there is no summary of what it did", followed by the error the
 harness reported last, if any (OpenCode's top-level `error` event, for example
 a provider's 429, or the `errorMessage` of Pi's last assistant message, which
 Pi writes when the provider kept failing although it then exits 0). Text followed by a tool call or by such an error is not a
-final message; it stays the summary. The task fails with that reason (kept
-through cleanup), or its workflow step leaves on `agent_failed` with the
-reason in its detail and, when the workflow ends there, in the task's reason.
+final message; it stays the summary. Standard tasks fail with that reason and retain it through cleanup. A pipeline
+records a failed writer turn for its tick.
 Only work clears the final flag: a Codex `command_execution`, `file_change`,
 `mcp_tool_call`, `web_search` or `collab_tool_call` item, an OpenCode
 `tool_use` and a Pi assistant message with a tool call; a `todo_list`, `step_finish` or reasoning after the message does
@@ -1686,8 +1481,7 @@ checkout) and its handoff says that the previous attempt ended without a final
 message, to check the worktree, finish and end with a summary.
 The agent is not asked again in the same session (the
 [closing continuation](#closing-continuation) asks only an attempt that
-concluded): a workflow that wants a retry already has one (an `agent_failed`
-transition back to the step, bounded by its visit limit). Other harnesses (Qwen Code, Kimi, Goose, Crush, custom) keep their
+concluded). Other harnesses (Qwen Code, Kimi, Goose, Crush, custom) keep their
 exit status.
 
 Docker supplies an RFC3339Nano timestamp for each log entry; see the
@@ -2254,7 +2048,7 @@ message as above and, in the same transaction, acts on `mode`:
   JSON then has `"interrupting": true`), which keeps the machine, the
   checkout, the worktree and the session transcripts. When the cleanup has
   confirmed the attempt gone (`FinishCancellation`), the task goes straight
-  back to `queued` as a new attempt on the same step, visit and iteration
+  back to `queued` as a new attempt in the same iteration
   (nothing is counted), with `resume_native_session` (so `claude --resume`,
   `codex exec resume`, `opencode run --session`, `qwen --resume`,
   `kimi --session` or `goose run --resume --name` continue the session, when
@@ -2281,11 +2075,8 @@ message as above and, in the same transaction, acts on `mode`:
   last agent step exactly as Retry does, except that it keeps its prompt and
   continues the previous attempt's native session however it ended, when the
   same profile ran it (`AgentTask.LiveResumed`; another profile's session is
-  never continued). In a workflow that is a new visit of that step: it counts
-  one visit and one iteration against the workflow's limits (checked when the
-  workflow next decides), the working-time budget keeps running from where it
-  was, and a step that was waiting (CI, an approval, a merge, a review) is
-  closed as retried, so that wait is abandoned. The agent view therefore asks
+  never continued). On a pipeline this starts a writer turn with a fresh budget.
+  Starting again can leave a pending review behind, so the agent view asks
   once before starting a task that is `awaiting_review`. A working task, one
   in cleanup, or one paused by a usage limit is 409; a completed or cancelled
   task takes no message at all.
@@ -2562,13 +2353,13 @@ dropped. A workflow saved as a pipeline and later as a graph keeps its
 pipeline versions (tasks may run them) but is archived, its defaults removed
 and its automations cleared; an automation pinned to a graph version of a
 workflow whose latest version is a pipeline follows the latest version. The
-rollback keeps the data as it is. The graph runner below stays in the code
-until its removal and applies to no task; the bullets on stage assistants,
-the graph, its budget and the runner describe that engine.
+rollback keeps the data as it is. The graph execution engine has been removed.
+The workflow and trace endpoints still read historical rows from
+`agent_task_workflow_steps`. New tasks use the pipeline tick or Standard.
 
 - **Agent profiles** (`agent_profiles`): name, role, behaviour, harness, model,
   effort and instructions. The **behaviour** is what the engine acts on:
-  `plans`, `changes_code` or `reviews` (see [Behaviours](#behaviours)). The
+  `plans`, `changes_code` or `reviews`. The
   **role** is a label the workspace chooses and no rule reads: optional, at
   most 40 printable characters on one line, stored trimmed. Migration 143
   replaced the fixed role list: `reviewer` and `security_reviewer` profiles
@@ -2582,10 +2373,8 @@ the graph, its budget and the runner describe that engine.
   servers), and every iteration runs on the task's own machine under the
   workspace's repository, sudo and Docker policy. A step without its own
   model server uses the workspace's default one when it speaks the harness's
-  protocol, as the composer and requested reviews do. The behaviour decides how a
-  version runs (a reviewing step reviews and leaves on its verdict; the others
-  start iterations), so it cannot change while any saved version (archived
-  workflows' included) uses the profile (`409 PROFILE_BEHAVIOUR_IN_USE`); the
+  protocol, as the composer and requested reviews do. Pipeline writers require `changes_code`. A profile's behaviour
+  cannot change while a saved version uses it (`409 PROFILE_BEHAVIOUR_IN_USE`). The
   profile's row lock serializes this with saves. The role can always change. Saving a profile applies the
   model, effort and model server rules of a task start (not the allowed
   providers, which can change later) and answers `400` with the reason, for
@@ -2611,131 +2400,16 @@ the graph, its budget and the runner describe that engine.
   retry or review on them gets no server and no server's default model or
   thinking level; with no model each runs the one it is configured with. Profiles stored before that check
   still load and are checked when they are saved again.
-- **Stage assistants** (KUA-233, migration 184). In the node inspector, an
-  owner or admin can assign a profile with the “changes code” behaviour to a
-  start, check, publish, approval, merge or end. Each visit runs the assistant
-  in the task worktree before the built-in action, using the profile's harness,
-  model, instructions and skills. The run counts against the workflow budget.
-  The assistant receives the stage settings, task context and the pinned
-  version's outgoing transitions, with each edge ID and destination.
-  It can work on the stage, update the notebook, and end its final message with
-  `KUAYLE_STAGE_ROUTE <edge ID>` to choose an **Assistant choice** transition.
-  Existing check-failure, publication-failure and denial branches back to an
-  agent can also be selected for rework. The step records which edge the
-  assistant chose. Only name edges marked `[selectable]`. Use
-  `KUAYLE_STAGE_CONTINUE` or a plain handoff to let Kuayle evaluate the
-  built-in conditions. If the assistant names a `[built-in]` or unknown edge,
-  or ends with an invalid `KUAYLE_STAGE_*` directive, Kuayle treats it as
-  `KUAYLE_STAGE_CONTINUE`. The task timeline records the directive and the
-  selectable edge IDs. At a terminal stage this finishes the configured outcome.
-  When HEAD and all non-ignored files (including untracked files) match
-  the start of the stage visit, the built-in action reuses the input attempt's
-  validation and published pull request. This comparison spans retries. A
-  build or test can create ignored output without invalidating that evidence.
-  CI, approval, merge and end require this match to continue. An assistant
-  that edits code there can explicitly select a configured rework branch.
-  If it tries to continue instead, the stage fails and the task shows the
-  reason and recorded changed filenames when available. A failed assistant
-  cannot select a fallback or authorize the built-in action. Checks,
-  publications, human approvals and merges retain their own evidence and
-  authorization.
 - **Workflows** (`workflows`, `workflow_versions`): a save inserts the next
-  immutable version (an update trigger refuses changes) with the graph as
+  immutable version (an update trigger refuses changes) with the pipeline definition as
   JSONB; `expected_version` refuses a stale save. Archiving hides a workflow
   from choices; running tasks keep their pinned version.
-- **Graph**: nodes `start`, `agent` (profile and iteration prompt template),
-  `check` (`ci`: the pull request's CI),
-  `approval` (an approval leading to `done` or a merge step, or after CI passed
-  through agent steps to `done`, is the ship approval, which merges the pull
-  request when approved: see
-  [merging from a workflow](#merging-from-a-workflow)), `publish`, `merge` (after
-  an approved ship approval it merges; otherwise it waits until the pull request
-  merges, through the [ship](conversations.md) chain or GitHub; the merge
-  completes the task, so its `merged` or `else` transition must lead to a `done`
-  end) and `end`
-  (`done` or `failed`). A `ci` check fails at once on a failed check suite
-  the webhook reports, with the failed checks' summary (after waiting up to
-  three minutes while Kuayle still reads them; see
-  [CI and review feedback](#ci-and-review-feedback)), and passes only when GitHub lists at least one check
-  run or status for the published commit and all of them completed
-  successfully with the whole list read (webhooks only report completed
-  suites, so a fast suite passing says nothing about a slow one); it polls
-  every minute while checks run and every five minutes while none started. It
-  reads only results for the commit its attempt published, and a commit an
-  earlier CI step failed on is not failed again on the same results: see
-  [workflow CI on an unchanged commit](#workflow-ci-on-an-unchanged-commit).
-  Edges carry a condition the source node can produce (`agent_finished`,
-  `agent_failed`, `checks_passed`, `checks_failed`, `review_approved`,
-  `review_changes_requested`, `approval_approved`, `approval_denied`,
-  `published`, `publish_failed`, `no_changes`, `merged`, `timeout`, `else`, `assistant`);
-  an agent step whose profile reviews runs on the published pull request as a
-  [review task](#requested-agent-reviews) and leaves on its verdict.
-  A publish step whose branch has [nothing to publish](#publication) ends
-  with `no_changes` ("no changes against the base"), not `publish_failed`.
-  A transition naming `no_changes` follows it. An `else` transition catches it
-  only when it leads to an approval; an `else` leading to an agent step, a
-  check, a publish step, a merge or an end does not. A merge only waits for a
-  pull request, and with nothing published none comes; in graphs saved before
-  the outcome existed `else` means "publishing failed": try again, or fail.
-  Without a matching transition the task completes on the publish step
-  (workflow status `done`, no transition recorded) with the reason
-  "Workflow · `<step>`: The agent made no changes against `<base>`; …",
-  starting no iteration and using no budget, so stored graphs need no
-  migration. When the task's open pull request still holds work the agent
-  removed, the task blocks instead (see [publication](#publication)).
-  `ValidateWorkflowGraph` requires one start and at least one end. An
-  unassisted start leads to an agent that plans or changes code. A finished
-  planning step leads to another such agent or to an approval (`plan_target`).
-  Every node must be reachable, every nonterminal node must have an exit,
-  every cycle needs a visit limit, and all assigned profiles must be active
-  in the workspace. The repository validates again inside the save transaction, so
-  an invalid graph is never stored. Validating, creating or saving a
-  workflow, and choosing one as a default, also reports each agent step whose
-  profile cannot start a task as an `unusable_profile` issue on that step,
-  naming the step and the profile (`422 INVALID_WORKFLOW`). A task start
-  refused for that reason says so: `WorkflowStepError` names the workflow,
-  the step, the profile and what is wrong, as the `400`/`403` message of the
-  task composer and as the error on the assistant's approval card.
-- **Budget**: `max_iterations`, `max_minutes` and `on_exhausted` (`fail` or
-  `ask`). An **iteration** is one round of work in the worktree
-  (`WorkflowGraph.StartsIteration`, KUA-215): it starts when the work enters an
-  agent step that plans or changes code from anything else (the start, a
-  check, a publication, a review, an approval) or after an agent step failed.
-  An agent step entered because the agent step before it finished continues
-  the round: an orchestrator's plan and the implementer it hands off to are
-  one iteration, as is a chain of implementers. So `max_iterations: 8` on
-  `start → orchestrator → implementer → publish → review → …` is eight rounds
-  of review (it was four), the templates count as before, and a retry after a
-  failed agent still counts. The iteration budget is checked where a round starts, never
-  between the steps of a round. A visit limit or the budget either fails the task or pauses the
-  workflow for a person to continue or stop. Limits are checked at every
-  transition, and the time budget also wakes an automated waiting step (a
-  reviewer or CI) when it runs out: the task then stays on that open step
-  (`Hold`) and fails or pauses. The time budget counts **working time only**:
-  its clock starts when the task first leaves `queued` for real work
-  (`preparing`), so a task blocked behind a blocker never runs it, and it is
-  stopped during an approval or merge wait, `waiting_input`, or
-  `waiting_for_disk`. The hold is recorded in `workflow_held_since`. When the
-  wait ends, its duration is added to the budget start (`workflow_budget_from`); while it is held there
-  is no deadline and nothing wakes the task for the budget. An iteration that
-  is running is not interrupted; its run's own time limit bounds it and the
-  budget applies when it ends. Continuing passes a visit limit once; past a
-  budget it grants another iteration budget of the same size and restarts the
-  time budget at the decision (`workflow_budget_extensions`,
-  `workflow_budget_from`), so later transitions do not pause again at once;
-  a held wait waits again. Continuing past the time budget at an approval or
-  merge step keeps the clock held from the decision until the person acts, so
-  the next budget counts only the working time after it. The step's saved
-  detail (failing checks, review comments) is passed on as it would have been.
-  Cost budgets are a follow-up: runs record the cost their harness reports
-  ([token usage and cost](#token-usage-and-cost)), but no budget reads it.
 - **Defaults** (`workflow_defaults`): per workspace, team and project; the
   most specific wins. A task may choose any active workflow (`workflow_id` on
   task creation, `"standard"` for Standard); the assistant's `delegate_issue`
   accepts an optional `workflow` (name, ID or `standard`) resolved when the
   approval is requested. [Automations](#automations) can inherit that default, follow a selected workflow, or pin its published version at rule creation. All start through
-  `AgentTaskService.Create`. A custom workflow's first
-  agent step decides the task's harness, model and effort.
+  `AgentTaskService.Create`. The pipeline's initial writer profile decides the task's harness, model and effort.
 
 Owners and admins create, save, duplicate, archive and set defaults; the
 repository re-checks the role inside each write transaction and writes a
@@ -2744,184 +2418,10 @@ Members read and choose; guests get `403` on the profile, workflow and
 default routes and, as before, cannot create tasks (issue conversations refuse
 guests), so they can neither edit nor run a workflow.
 
-**Runner.** `agent_tasks` records the pinned `workflow_version_id`,
-`workflow_node`, `workflow_visits`, `workflow_iterations`, `workflow_status`
-and a `workflow_sequence` that fences every move, and
-`agent_task_workflow_steps` records each node entered with the edge, condition
-and reason that led there. The worker's existing lease is the single runner
-per task: the task engine reports each outcome (agent iteration finished or
-failed, CI, publication) to `WorkflowRunner.Outcome`, which
-plans the next moves and applies them, with the step rows, in the same
-transaction as the task's state change. Agent steps reuse the iteration
-machinery (each runs as a new attempt whose reason names the node and
-transition; which of them start a budget iteration is described above),
-check nodes wait for GitHub CI, publish nodes open or update the pull request, reviewer steps reuse
-review tasks, and waiting nodes (review, CI, approval, merge, timeout) park the
-task in `awaiting_review` with `workflow_wake_at`. A waiting node is
-evaluated as soon as it is entered (CI may have finished during the review),
-then wakes at its timeout, the time budget's end or a CI poll; a finished
-review or a CI result wakes it sooner, and the claim query picks the task up.
-A move of the base branch wakes it too (KUA-257): a push to a branch of an
-active linked repository, or a pull request merged into it, wakes every
-waiting workflow task of that workspace whose published pull request in that
-repository targets the branch (`WakeBaseBranchWaits`; the base is the task
-checkout's, as the review target reads it; a pipeline task's pull request is
-the one its last published run recorded, as the tick reads it). A wake already
-due earlier is kept.
-A reviewer step left before its verdict (a timeout, a budget, a person's stop,
-or the task ending outside the runner) asks its review task to stop, as a
-cancellation request does; a review whose row is locked by its own transition
-at that moment is skipped (to keep the review-then-parent lock order) and its
-result is ignored. Everything is in
-the database, so a restarted API resumes where the task was. Prompt variables
-(`{{previous_summary}}`, `{{review_comments}}`, `{{failing_checks}}`,
-`{{diff}}`) are passed as fenced, untrusted text, each cut at 12000 bytes;
-`{{plan}}` is the exception described under [Behaviours](#behaviours). CI
-results and comments on a workflow task are recorded but never queue Standard
-follow-ups.
-
-### Behaviours
-
-What an agent step does comes from its profile's behaviour
-(`AgentProfile.Plans`, `Reviews`); the workspace policy is checked for every
-step the same way whatever it is.
-
-- **`changes_code`**: an iteration in the task's worktree with the
-  implementer's contract in its prompt (manual QA, running and reporting relevant tests). It leaves on `agent_finished` or
-  `agent_failed`.
-- **`reviews`**: a review task on the published pull request; without one the
-  step fails at once. It leaves on `review_approved`,
-  `review_changes_requested` or `agent_failed`, and can time out.
-- **`plans`**: an iteration in the same worktree, framed as "plan this for the
-  next agent" (`planningLine` ahead of the task) and without the implementation instructions (`withContract`). It may start a workflow. When its
-  run succeeds, `WorkflowRunner.AgentFinished` accepts it only if
-  - the worktree is as the step found it. The machine manager fingerprints
-    the worktree (`HEAD`, a tree written from a throwaway index holding
-    everything git does not ignore, and a hash of the list of ignored paths,
-    with a wholly ignored directory as one entry; Kuayle's `.kuayle/` is
-    skipped by path) before the agent starts and after it ends, and records `worktree_changed` and
-    `worktree_changed_files` on the run (`worktree_before` keeps the first
-    fingerprint across a manager restart). An edit, a new file, a staged
-    change and a commit all count, and so does a new file the agent hides
-    from git (a pattern added to `info/exclude`, a directory that ignores
-    itself) or any other newly ignored path, such as a first `node_modules/`;
-    work inside a directory that was already ignored does not. This is Kuayle's own comparison, the same
-    for Claude Code, Codex and OpenCode; the agent is never asked. A run
-    whose worktree could not be compared fails the step too;
-  - the harness reported a final message (`RunResult.FinalMessage`: Claude
-    Code's `result` event, Codex's last `agent_message` item, OpenCode's last
-    `text` part, the last two only when no tool call follows them; text
-    before a tool call and raw output are not a plan) that is not blank and was not cut
-    at the 16 KB summary limit (`summary_truncated`). A plan cut at that
-    limit is not failed at once: the step is asked once, in its
-    [closing continuation](#closing-continuation), to rewrite it under
-    `domain.PlanMaxCharacters` (12000) characters, and a rewritten plan that
-    fits is the one accepted (with `domain.PlanShortenedNote` in the run's
-    risk notes).
-
-  Otherwise the step leaves on `agent_failed` with the reason in its detail,
-  and a workflow that ends there carries it in the task's reason. Kuayle does
-  not revert what a failed planning step changed, so a planning step that
-  failed for any reason (also a crash) may only lead to a planning step
-  (itself again, or another), an approval or an end; a transition to anything
-  else, an `else` one included, fails the workflow with that reason. It also
-  stores an empty plan, so an earlier visit's plan is not handed over. An accepted plan is stored
-  whole in `agent_task_workflow_steps.plan` (returned with the task's
-  workflow steps) and is not subject to the 16000-byte step detail or the
-  4000-character handoff summary.
-
-**`{{plan}}`** is the newest stored plan of the task. Unlike the other
-variables it is trusted: the workflow's owners placed the planning step to
-instruct the agents after it, so it is written into the next iterations'
-prompts unfenced and whole, under "Plan to follow", where the step's template
-names it, or appended when it does not, on every later visit too (also after
-an approval between the plan and the build). The untrusted variables are
-shortened and then left out, and then the original task text is shortened,
-before the plan would be; the attempt's handoff does not repeat the plan as
-unverified text and gives up its summary first. A review step gets the plan
-only when its prompt names `{{plan}}`, within the review focus limit of 4000
-bytes. `{{previous_summary}}` is unchanged: fenced, untrusted and cut. The
-template is filled in one pass, so text that came from a variable (a plan
-that mentions `{{diff}}`) is never substituted again, and the handoff and
-follow-up markers inside a plan are rewritten so it is not cut there.
-
-A step run by another profile than the previous attempt's step starts a fresh
-native session (`AgentHandoff.OtherProfile`): a builder does not continue its
-planner's conversation.
-
-A planning step also **cannot write its worktree**: its agent container
-mounts the task's worktree read-only over the writable workspace volume, and
-the worktree's `.kuayle/` directory (the outbox) writable on top of it
-(`readOnlyWorktreeMounts`, two volume-subpath mounts). The comparison above
-stays as the second guard, because git keeps a worktree's index and refs in
-the repository's common directory, outside that mount, so a commit or a
-staged change is still possible. What stays writable for the harness: its
-session directory (`/workspace/.kuayle/agent-sessions/<task>`), the run
-directory for temporary files and caches (`/workspace/.kuayle/tmp/agent-<run>`),
-the home and `/tmp` tmpfs, and `.kuayle/` in the worktree. Per harness
-(`domain.ReadOnlyWorktreeSupported`):
-
-| Harness | Worktree of a planning step | Why |
-| --- | --- | --- |
-| Claude Code, Codex, OpenCode | read-only | Sessions, caches and temporary files are outside the worktree. Not exercised against the real CLIs in tests; the mount spec and the request are. |
-| Crush | writable, checked after the run | Keeps its state in `.crush/` inside the working directory. |
-| Pi, Qwen Code, Kimi, Goose, custom | writable, checked after the run | Not verified to start with a read-only working directory. |
-
-The mount needs Docker API 1.45 (Engine 26); on an older daemon the step runs
-with a writable worktree and a warning is logged. The same happens when the
-worktree's `.kuayle/outbox` could not be prepared (the nested mount would
-keep the container from starting): the run's `worktree_read_only` is cleared
-and the comparison after the run is the guard.
-
-`POST /workflows/validate` also returns `warnings` beside `issues`
-(`domain.WorkflowWarnings`). A warning never refuses a graph. Today there is
-one, `planning_step_implements`: an agent step runs a planning profile while
-its name is that of an implementing role (it contains "implement", "build",
-"coder", "developer" or "engineer") or a sentence or clause of its prompt
-starts with an order to change code (implement, write the code, make the
-changes, fix, commit, push, open a pull request). "Plan how to implement" and
-"do not implement" start with something else and pass. The editor shows it
-on the step it concerns: a warning icon on the step's card and one line at
-the top of the step's inspector ("This profile only plans, but the step tells
-it to implement", once even when the name and the prompt both earn it). It is
-not listed among the problems to fix and does not disable Save
-(`UI/tests/e2e/workflow-warning.test.ts`).
-
-A profile used as an [agent assignee](#agents-as-issue-assignees) runs the built-in flow
-whatever its behaviour; planning applies to workflow steps.
-
-Routes (workspace, session only): `GET/POST /agent-profiles`,
-`PUT/DELETE /agent-profiles/:profileId`, `GET/POST /workflows`,
-`POST /workflows/validate`, `GET/PUT /workflows/:workflowId`,
-`POST /workflows/:workflowId/duplicate|archive`, `GET /workflows/:workflowId/audit`,
-`PUT /workflow-defaults`; under dev machines `GET /agent-tasks/:taskId/workflow`
-(graph, path, visit counts and `runs`) and `POST /agent-tasks/:taskId/workflow/decision`
-(`approve`/`deny` an approval node, `continue`/`stop` at a limit; only the
-task's creator or an owner or admin who can see the issue, for the step
-`sequence` they saw). The UI edits workflows in Settings → Workflows and the
-assistant's Workflow side panel (Svelte Flow), profiles in Settings → Agents,
-and shows a task's run in its Agents panel.
-
-`runs` is what the agent view's timeline is built from: the task's newest 200
-agent runs, oldest first, as `id`, `task_id`, `provider`, `model`, `status`,
-`created_at`, `started_at`, `completed_at` and `step`, the sequence of the
-workflow step that started the run. Steps do not store their run: a run
-belongs to the latest step that started an iteration (`generation` set) and
-was entered before the run was created, so a step resumed after a usage limit
-has several. The runs of the review task a reviewer step created
-(`review_task_id`) are listed on that step with the review's `task_id`; a
-review requested outside the workflow is not. `summary` is returned only when
-the harness reported a final message (`result.final_message`), never a run's
-raw output, prompt or secrets. A finished run's summary never changes, so a
-view that reloads passes `?summaries_since=<RFC 3339 time>`, the newest
-`completed_at` it has, and gets no summary for runs completed at or before it
-(`400` for an unreadable time). A task without a workflow gets its runs with no
-`step`. The read has the task's own authorization (its creator, still a member
-who can see the issue's team); a review task has the same creator, issue and
-conversation as the task it reviews.
-
-Not implemented: per-profile skills and tool sets, sharing across workspaces,
-parallel branches and workflows for non-coding automations.
+The worker runs the [pipeline tick](#pipeline-tick) for the task's pinned
+version. Phase changes and decisions are fenced by `workflow_sequence`.
+The workflow endpoint returns the pinned phases, member runs and usage.
+For Standard it returns the built-in chart with the task's current state.
 
 ### Pause and resume
 
@@ -2959,7 +2459,7 @@ was paused, so other tasks can share or reuse the machine; only the cleanup
 of a stopped attempt still does.
 
 `POST /agent-tasks/:taskId/resume` resumes (202 with the task). An interrupted
-step continues as a new attempt on the same step, visit and iteration, with
+writer continues as a new attempt in the same phase, with
 `resume_native_session` set, so a harness that recorded a session continues
 it (`claude --resume`) and any other gets the handoff, both told that a person
 paused the attempt and to continue where it stopped.
@@ -2971,31 +2471,9 @@ The same route still resumes a task paused by a [usage limit](#usage-limits);
 if a pause was waiting for the step the limit interrupted, that resume ends
 the request too and the task runs again (an automatic resume keeps it).
 
-"Pause now" followed by a resume starts a fresh attempt without counting a
-visit or an iteration, so repeating it is bounded only by the workflow's
-working-time budget.
-
-The time spent paused is added to the start of the workflow's time budget
-(`workflow_budget_from`) and to the open step's `paused_seconds`, which its
-timeout leaves out. Visit counts and iterations do not change. A pause inside
-a person's wait is already excluded by that hold (`workflow_held_since`), so
-resuming does not move the budget a second time; the step's timeout still
-leaves the paused time out. Cancelling a paused task cancels it; retrying it
-ends the pause and starts a new visit.
-
-Every request, pause, resume and withdrawal is a `workflow_audit_events` row
-(entity `task_workflow`; actions `pause_requested`, `paused`, `resumed`,
-`pause_withdrawn`; the step's `sequence` and the `mode`). The task carries
-`workflow_paused_at` and `workflow_pause_request`, and
-`GET /agent-tasks/:taskId/workflow` returns `paused_at`, `pause_request`, the
-`pauses` list (the newest 500: action, sequence, mode, actor, time, oldest
-first) and each
-step's `paused_seconds`. The same list carries a task's moves to another
-version of its workflow (audit action `version_switched`, with `from_version`
-and `to_version`), under the same authorization, so the sidebar's path shows a
-move where it happened. The task card shows "Paused" with one Resume button,
-and offers Pause in its menu; `WorkflowPauseControl.svelte` is the same
-control as a standalone component.
+A manual pause suspends the working-time budget. The workflow endpoint
+returns `paused_at`, `pause_request` and the pause audit history.
+The creator can resume or withdraw a pending pause from the task card.
 
 ### Team workflows
 
@@ -3003,8 +2481,7 @@ A team workflow (a pipeline) runs one issue with a roster of agent roles. The
 roles talk in a shared room. An optional lead chooses the phase and reports
 to the task creator. Kuayle reads the facts, publishes the writer's work and
 guards the merge. A task pins its pipeline version at creation. Its roster,
-room and phases stay together for the life of the task. Switching a running
-pipeline to another pipeline or version is refused (`pipeline_pinned`).
+room and phases stay together for the life of the task.
 
 #### Pipeline editor and templates
 
@@ -3129,7 +2606,7 @@ permissions before a message can affect the workflow.
 and returns `Cache-Control: private, no-store`.
 `POST /agent-tasks/:taskId/room` accepts `kind`, `body`, `to`, `data`,
 `reply_to` and a replay-safe `request_id`. Both routes require the task
-creator's session and are behind the Dev Machine demo guard. A graph task
+creator's session and are behind the Dev Machine demo guard. A task without a pipeline
 returns `409 ROOM_UNAVAILABLE`. Every stored post emits `task.room_message`
 in the same transaction. A creator's post wakes the tick.
 
@@ -3380,112 +2857,6 @@ The workflow panel offers the decisions available at the current state.
 The [Files panel](#files-at-a-commit) shows the tree and preview for one
 commit, with the stored diff available for changed files.
 
-### Moving a task to a newer workflow version
-
-Since migration 216 no task runs a graph, so this and the next section
-describe the removed graph engine's controls, kept until the engine's code is
-removed.
-
-Saving a graph workflow affects later tasks. The creator of a running graph
-task can move it to the newest compatible graph version. The task stays on
-its pinned version until the creator confirms the move.
-
-- `GET /agent-tasks/:taskId/workflow/switch` says what the move would do and
-  changes nothing: `from_version`, `to_version`, the step the task continues on
-  (`node`, `node_label`), or `refused` with the reason. `POST` on the same path
-  does it, and answers `409 WORKFLOW_SWITCH_REFUSED` with the reason when the
-  task cannot be moved. Both are for the creator, like pause and cancel.
-- The task must be at rest (`domain.WorkflowSwitchBlocked`): paused by a person
-  with the interrupted attempt stopped, or `awaiting_review` and waiting on a
-  step for CI, an approval or a merge. A task whose agent is working is paused
-  first (`not_at_rest`); a task being cancelled is not moved.
-- The task continues on the step it is on, and only if the newest version still
-  has it doing the same kind of work (`domain.MatchWorkflowNode`): the same node
-  ID and type, the same check, and for an agent step the same profile, because
-  the attempt or review the task has there was started with that profile's
-  harness, model and instructions and is continued with them. Label, prompt,
-  limits and the transitions may differ, and so may every other step.
-  Otherwise the move is refused (`step_removed`, `step_changed`) and the task
-  stays on its version. This mode always continues from the current step.
-- The step the task is on keeps the prompt it was entered with. The new
-  prompts, profiles, transitions and limits apply from its next step.
-- A person's retry goes back to the latest implementing step the task's current
-  version still has (`retryWorkflow`), and is refused when it has none.
-- Transitions planned on the old version are refused: `WorkflowApply.Version`
-  names the version they were planned on, so an approval or a worker step that
-  raced the move decides again on the new one. A waiting task is looked at
-  again at once, so the new version's timeouts and budget apply immediately.
-- Visit counts are kept for the steps the newest version still has; iterations,
-  budget extensions and the time already spent are kept. So the new limits and
-  the new budget count what the task already did, and a task can be over a
-  lowered limit at once.
-- The worker's lease is dropped, so what it decided on the old version is
-  refused and it decides again on the new one. A paused task stays paused.
-- The move is recorded in `workflow_audit_events` (`task_workflow`,
-  `version_switched`: who, from and to version, the step, the step sequence).
-- `GET /agent-tasks/:taskId/workflow` returns `latest_version` next to
-  `version`. The task card asks for the plan whenever the task changes state
-  and offers "Move to workflow version N" in its menu; the dialog says where
-  the task continues, or why it cannot be moved
-  ([workflow-switch.ts](../../UI/src/lib/features/assistant/workflow-switch.ts)).
-  The move is listed in the workflow view's `pauses`, and the task card's
-  path shows it where it happened ("Moved to workflow version N").
-
-### Continuing on a chosen workflow step
-
-On a graph task, the creator can pick a destination graph workflow and step
-from **Continue on another workflow…** in the task card menu. The rest rule in
-`domain.WorkflowSwitchBlocked` allows a switch when a person has paused the
-task and its attempt has stopped, or when the task is waiting in the workflow.
-Confirming the switch releases the pause and the worker enters the selected step.
-
-- Preview with `GET /agent-tasks/:taskId/workflow/switch?workflow_id=<id>&node=<step-id>`.
-  Confirm with `POST` to the same path and a JSON body containing `workflow_id`
-  and `node`. The optional `expected_version_id` pins the preview's
-  `continuation.to_version_id` for confirmation. Omit both destination fields
-  to use the compatible version upgrade described above.
-- Choose a different active workflow in the task's workspace. The destination must pass
-  the same policy checks as a new task and is pinned to its latest saved
-  version. The `standard` alias selects the workspace's
-  saved Standard override. The built-in Standard flow has no saved version.
-  Select an executable step from the graph. The start and end nodes mark the
-  graph's boundaries.
-- A preview changes nothing. It returns `from_version`, `to_version`, `node`
-  and `node_label`. Its `continuation` names the source workflow and step, the
-  destination workflow and version ID, and the destination step type. The
-  `carries` list names the task, machine, worktree, checkout, branch and pull
-  request, which stay attached when present. Publication continues on the same
-  branch and updates the existing open pull request.
-- The plan includes the destination `budget`, the selected step's `max_visits`
-  and `timeout_minutes`, and `resets` for visits, iterations, budget extensions
-  and the time budget. The first entry counts as visit one, and a new coding or
-  planning attempt counts as the first iteration. The audit records
-  `time_spent_seconds` against the prior budget, excluding time paused or held
-  for a person. The new budget starts fresh.
-- The worker uses the destination step's profile, harness, model, effort and
-  rendered prompt. An implementing, planning or supervised agent starts a new
-  attempt on the kept checkout, with a fresh native session. Reviewer profiles
-  start a fresh review of the published pull request. CI, approval and merge
-  steps enter as a new visit, with their own timeout and no earlier step
-  decision or merge authorization. The task's earlier runs and path remain in
-  its history.
-- Preview refusals include `not_at_rest`, `finished`, `no_workflow`,
-  `workflow_unavailable`, `workflow_unusable`, `workflow_archived`, `step_missing`
-  and `step_not_runnable`. Confirmation rechecks the plan, can also refuse
-  with `target_version_changed`, and returns `409 WORKFLOW_SWITCH_REFUSED` with
-  the reason. Both calls are session-only. Tokens receive `403` with `session_required` for the
-  reason. A non-creator or an inaccessible task receives `404` with
-  `not_creator` for an explicit switch.
-- Switching drops the worker lease and advances the step sequence. Old moves
-  also fail the `WorkflowApply.Version` check. The `workflow_switched` event
-  in `workflow_audit_events` records the actor and both workflows, versions and
-  steps. The workflow view includes it in `pauses` and the task card shows it
-  in **Full path**.
-
-Migration 199 records the switch sequence on the task. Before rolling it
-back, let workers finish entering any selected steps. Rollback removes that
-sequence while retaining the audit events and workflow step history.
-
 ## Task notebook
 
 Each step used to start almost from zero. A task now has one notebook
@@ -3495,8 +2866,8 @@ outside the worktree, with a fixed set of bounded sections:
 | Section | Written by | Merge |
 | --- | --- | --- |
 | `instructions` | Kuayle, from people: the task's request, a retry's new instructions, an approved follow-up, a live message | added; the request always stays; 32 KB together |
-| `plan.text` | Kuayle, from a planning step's final message (the same text `{{plan}}` carries) | replaced; dropped when a planning step fails |
-| `plan.steps` (title, files, commands, acceptance, done) | agents | replaced; a plan text from another attempt, or a failed planning step, clears them |
+| `plan.text` | historical graph runs | retained on existing notebooks |
+| `plan.steps` (title, files, commands, acceptance, done) | agents | replaced |
 | `decisions` (decision, why), `done` | agents | added, newest 40 kept |
 | `remaining`, `verify` | agents | replaced (`[]` clears) |
 | `findings` | Kuayle (`review`, `ci`, `check`, `comment`) and agents (`agent`), numbered | added; agents mark them `resolved` |
@@ -3589,7 +2960,7 @@ collected, `Manager.settleClosing` lists what is missing, each as a
 | --- | --- | --- |
 | a reply to a delivered message of the task's owner ([live channel](#live-channel)) | an attempt that ended well | `domain.ReplyClosingAsk`: the message numbers and the reply format |
 | a task notebook update that counts ([below](#task-notebook)) | a concluded attempt assigned to update the notebook | `domain.NotebookClosingAsk`: the validator's message, write the file now |
-| a plan short enough to hand on whole ([planning steps](#configurable-workflows)) | a planning step whose plan was cut | `domain.PlanClosingAsk`: rewrite it under `domain.PlanMaxCharacters` (12000) characters |
+| a final summary short enough to hand on whole | a read-only turn whose final message was truncated | `domain.PlanClosingAsk`: rewrite it under `domain.PlanMaxCharacters` (12000) characters |
 
 `Manager.askToClose(ctx, attempt, asks)` then continues the attempt's own
 session once with one short prompt (`domain.ClosingPrompt`) that lists them,
@@ -3599,11 +2970,8 @@ Afterwards the outbox is collected again and each thing is looked at again;
 what is still missing is noted on the run. The continuation never changes how
 the attempt ended.
 
-The plan ask is the only one whose reply Kuayle reads: when a planning step's
-plan was longer than the next agent can receive whole and the continuation
-answers with a plan that fits, that plan replaces the cut one, and the run
-carries `domain.PlanShortenedNote` in its risk notes. A rewrite that is still
-too long, or none at all, changes nothing: the step fails as before.
+For a truncated final message on a read-only turn, the manager can use a
+complete shortened reply and record `domain.PlanShortenedNote` in the run.
 
 - It is a second container of the same run (`…-agent-<run>-closing`) with
   the command line stored at creation (`closing_continuation`, the same
@@ -3659,7 +3027,7 @@ notebook:
    update the notebook" (author `kuayle` in the change log), and notes it on
    the run (`notebook_problem`, `domain.NotebookNotUpdated`). The note is in
    the run's risk notes, in the task's reason when it moves to publication,
-   in the workflow step's detail, and in the next attempt's handoff.
+   and in the next attempt's handoff.
 
 A collection that failed for a reason of Kuayle's is not the agent's
 omission: the agent is not asked, nothing is recorded in its name, and the
@@ -3742,7 +3110,7 @@ a stable ID and `run_id` when it belongs to an attempt. Entries come from:
 | Kind | What it records |
 | --- | --- |
 | `transition` | every task state change, its reason and actor |
-| `workflow_step` | each workflow node entered, its visit, condition, outcome, detail and plan |
+| `workflow_step` | historical graph steps with their visit, condition, outcome, detail and plan |
 | `run` | each attempt (including its review tasks' attempts): status, failure class/rule/cause, environment, output cuts, branch, pull request and notebook result |
 | `prompt` | the prompt each attempt received, one entry per attempt, by source and channel |
 | `closing_continuation` | when Kuayle asked an attempt for what was missing and for how long |
@@ -3753,7 +3121,7 @@ a stable ID and `run_id` when it belongs to an attempt. Entries come from:
 | `agent_message` | messages this task's agent sent or received |
 | `review` | requested reviews of the task's published work and their findings |
 | `ci_signal` | CI and review signals with their outcome, failure class and evidence |
-| `pause`, `version_switch` | pauses, resumes and moves to another workflow version |
+| `pause`, `version_switch` | pauses and resumes, including historical moves between workflow versions |
 | `notebook_change`, `notebook` | each notebook revision's author and sections, and the current document |
 
 Free text is redacted twice: first with the current and retained credential
@@ -4116,9 +3484,6 @@ turns the automatic resume off. See TECHNICAL.md, "Usage limits".
 
 Two provider answers are about the account or the configuration, not the work,
 so another attempt with the same account and model fails the same way (KUA-218).
-In production an OpenCode step answered "APIError: Insufficient balance" six
-times, and each failure took the workflow's `agent_failed` self-loop and used a
-visit.
 
 **No credit.** When the harness's own error says the account has no credit
 (OpenCode's "Insufficient balance", Anthropic's "credit balance is too low",
@@ -4140,14 +3505,11 @@ no failure class. There is no reset time and no automatic resume, and no
 they meet the same account. The creator is told as for a usage limit, through
 the blocked transition's conversation event and Telegram notice.
 
-A workflow task stays on its step: no edge is taken, and no visit or iteration
-is used. While it waits, `workflow_held_since` stops its time budget, as for a
-wait on a person. `POST /agent-tasks/:taskId/resume` after the top-up starts a
-new attempt of the same step, visit and iteration with
-`resume_native_session=true`. The held time is added to `workflow_budget_from`
-and to the step's `paused_seconds`, and the handoff tells the agent that the
-account ran out of credit and to continue where it stopped. A retry instead of
-a resume forgets the pause and starts a new visit, as a retry always does.
+A pipeline keeps its current phase and iteration. The credit pause holds the
+time budget using `workflow_held_since`. After a top-up, the creator can
+resume the interrupted attempt with `POST /agent-tasks/:taskId/resume`.
+The resume sets `resume_native_session=true`, adds the held time to
+`workflow_budget_from`, and explains the interruption in the handoff.
 
 **Unknown model.** When the provider does not offer the run's model, the run
 error is `model_not_found: <model>` and the rule `provider` / `model_not_found`.
@@ -4159,18 +3521,10 @@ type `provider.no-route`), from Anthropic's `not_found_error` ("model: <model>")
 "There's an issue with the selected model (<model>)", and OpenAI's "The model
 `<model>` does not exist or you do not have access to it" or `model_not_found`.
 The task fails at once with class `provider` and a reason naming the model and
-where it is set, without going through a workflow's `agent_failed` edge: a
-step's agent profile in Settings → Agents, an assigned agent's profile, or the
-model the task was started with. This is how other configuration errors that a
-run reports are handled (a missing sign-in, a resource limit): the task fails
-with how to fix it, because a pause would resume with the same model. A retry
-keeps the task's model unless the retry names one (`model`); a workflow step
-takes its profile's model when the workflow enters the step.
+where it is set. The reason identifies the profile in Settings → Agents
+or the model selected when starting the task. A retry
+keeps the task's model unless the retry names one (`model`).
 
-A reviewer step runs as its own review task. When that task fails with
-`model_not_found` (read from its current run's `failure_rule`), the workflow
-fails with the review task's reason and class `provider` instead of following
-the reviewer's `agent_failed` edge, which would start the same review with the
-same model. A review task out of credit pauses like any task, and the reviewer
-step waits until it is resumed (`POST /agent-tasks/:taskId/resume` with the
-review task's ID).
+A requested review runs as its own task. When its provider has no credit,
+the creator can resume it after a top-up using `POST /agent-tasks/:taskId/resume` with the
+review task's ID.

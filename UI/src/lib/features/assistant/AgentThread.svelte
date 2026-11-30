@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { setContext, tick, untrack } from 'svelte';
-	import { ArrowLeft, ChevronDown, ChevronRight, Gavel, Layers, LoaderCircle, RefreshCw } from '@lucide/svelte';
+	import { ArrowLeft, ChevronDown, Gavel, LoaderCircle, RefreshCw } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import * as Breadcrumb from '$lib/components/ui/breadcrumb/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
@@ -18,7 +18,6 @@
 	import AgentStep from './AgentStep.svelte';
 	import AgentLiveMessage from './AgentLiveMessage.svelte';
 	import AgentReview from './AgentReview.svelte';
-	import StepStatus from './StepStatus.svelte';
 	import OwnerDecisionCard from './OwnerDecisionCard.svelte';
 	import { decisionAnchor, roomBlocker } from './task-room';
 	import TaskRoom from './TaskRoom.svelte';
@@ -33,29 +32,14 @@
 	import { useTaskRun } from './task-run.svelte';
 	import { useMessageScroller } from '$lib/components/ui/message-scroller/index.js';
 	import { pipelineMembers, pipelinePhases } from './task-column';
-	import { shownRows, stepThread, threadRoles, type StepRow, type ThreadFilter } from './thread-rows';
-	import { stepAgent, stepTitle } from './step-labels';
+	import { type ThreadFilter } from './thread-rows';
 	import { authState } from '$lib/features/auth/auth.state.svelte';
 	import { decisionWaitLabel, taskLabel } from './task-labels';
 	import { taskTone, toneBadge } from './task-tone';
 	import { downloadTaskTrace } from './task-trace';
 	import { m } from '$lib/features/i18n/messages';
 
-	// One coding task as the centre conversation, one line per event
-	// (KUA-286). The header says where it is (a breadcrumb back to the
-	// assistant, the issue), what was asked, its phase, how many work on it
-	// now, and stops it; the trace and a review request are in its menu. A
-	// task that follows a workflow is filtered by role, or to its decisions.
-	// A task on a pipeline shows its room (TaskRoom), and the composer writes
-	// to it. Any other task shows its timeline: one line per workflow step in
-	// the order the task took them, the running one open and streaming, and
-	// the steps Kuayle ran in a row folded into one line; a task without a
-	// workflow is one line per attempt. The conversation with the agent lives
-	// in it: a message sits in the run that received it, at the moment it
-	// was delivered, with the agent's reply as the next item; one that waits
-	// while no step runs follows the last step, where the next iteration
-	// picks it up. It is written in the composer under the view (the shared
-	// chat composer). The task's notebook and its checks are side panel tabs.
+	// A pipeline uses its room. Standard and review tasks show attempts and their messages.
 	let {
 		chat,
 		task,
@@ -152,13 +136,9 @@
 			: undefined
 	);
 
-	// Where the task is and who works on it now, for the header: its
-	// pipeline phase, or the workflow step it is on.
-	const phase = $derived.by(() => {
-		if (run.pipeline) return pipelinePhases(run.pipeline, run.view, task).find((p) => p.state === 'current')?.label ?? '';
-		const on = run.followsWorkflow ? steps.find((step) => step.current) : undefined;
-		return on ? stepTitle(on) : '';
-	});
+	const phase = $derived(run.pipeline
+		? pipelinePhases(run.pipeline, run.view, task).find((p) => p.state === 'current')?.label ?? ''
+		: '');
 	const working = $derived(
 		run.pipeline
 			? pipelineMembers(run.pipeline, run.view?.runs, run.view?.profiles ?? [], task).filter((member) => member.working).length
@@ -176,23 +156,15 @@
 		role = EVERYONE;
 		decisions = false;
 	};
-	const stepRows = $derived(stepThread(steps, (step) => stepAgent(step) || stepTitle(step)));
-	const roles = $derived(
-		run.pipeline
-			? [...run.pipeline.roster.map((member) => member.role), ...(run.pipeline.lead ? ['lead'] : [])]
-			: threadRoles(stepRows, (row) => (row.role ? [row.role] : []))
-	);
-	// A task without a workflow is one line per attempt of one agent: nothing to filter.
-	const filterable = $derived(run.followsWorkflow && !!run.view);
-	const filtered = $derived(!!filter.role || filter.decisions);
-	const shownSteps = $derived(shownRows(stepRows, filter, (row) => (row.role ? [row.role] : []), (row) => row.decision));
+	const roles = $derived(run.pipeline ? [...run.pipeline.roster.map((member) => member.role), ...(run.pipeline.lead ? ['lead'] : [])] : []);
+	const filterable = $derived(!!run.pipeline);
 
 	// The running step is open and the finished ones are closed, until the
-	// reader opens or closes one; a link to a step (#step-4) opens it, and
+	// reader opens or closes one; a link to a step (#run-<id>) opens it, and
 	// the folded line that holds it, and shows every line again if a filter
 	// hid it.
 	let chosen = $state<Record<string, boolean>>({});
-	const current = $derived(openStep(steps.filter((step) => !step.reviewTaskId)));
+	const current = $derived(openStep(steps));
 	let followed = '';
 	$effect(() => {
 		const linked = page.url.hash.slice(1);
@@ -200,9 +172,7 @@
 		followed = linked;
 		untrack(() => {
 			chosen[linked] = true;
-			const fold = stepRows.find((row) => row.type === 'fold' && row.steps.some((step) => step.anchor === linked));
-			if (fold) chosen[fold.key] = true;
-			if (!shownSteps.some((row) => row.key === (fold?.key ?? linked))) resetFilter();
+
 		});
 		void tick().then(() => document.getElementById(linked)?.scrollIntoView({ block: 'start' }));
 	});
@@ -227,15 +197,7 @@
 		return () => (stale = true);
 	});
 	const reviews = $derived(reviewSessions(sessions));
-	const reviewsByTask = $derived(new Map(reviews.map((session) => [session.task_id, session])));
-	const timeline = $derived.by(() => {
-		const linked = new Set(steps.map((step) => step.reviewTaskId));
-		// Workflow sequence is authoritative. Place independently requested reviews by time.
-		return placeByTime(
-			steps.map((step) => ({ id: step.anchor, created_at: step.startedAt })),
-			reviews.filter((session) => !linked.has(session.task_id))
-		);
-	});
+	const timeline = $derived(placeByTime(steps.map((step) => ({ id: step.anchor, created_at: step.startedAt })), reviews));
 	// A requested review is a verdict of no role of the task's workflow.
 	const reviewsShown = $derived(!filter.role);
 	// The request is written for the assistant, which asks for approval.
@@ -256,12 +218,6 @@
 		return () => clearInterval(timer);
 	});
 
-	const reviewHref = (id: string) => {
-		const url = new URL(page.url.href);
-		url.searchParams.set('agent', id);
-		url.hash = '';
-		return `${url.pathname}${url.search}`;
-	};
 </script>
 
 {#snippet reviewRow(session: (typeof reviews)[number])}
@@ -273,39 +229,11 @@
 		{chat}
 		{step}
 		{now}
-		reviewHref={step.reviewTaskId ? reviewHref(step.reviewTaskId) : undefined}
-		reviewSession={step.reviewTaskId ? reviewsByTask.get(step.reviewTaskId) : undefined}
 		{conversation}
 		promptable={mine}
 		{missed}
 		bind:open={() => chosen[step.anchor] ?? step.anchor === current, (open) => (chosen[step.anchor] = open)}
 	/>
-{/snippet}
-
-<!-- Steps Kuayle ran one after another, as one line that opens to each. -->
-{#snippet fold(row: Extract<StepRow, { type: 'fold' }>)}
-	{@const failed = row.steps.find((step) => step.status === 'failed' || step.status === 'stopped')}
-	<section class="min-w-0" data-step="fold" aria-label={row.steps.map((step) => stepTitle(step)).join(' · ')}>
-		<Collapsible.Root bind:open={() => chosen[row.key] ?? false, (open) => (chosen[row.key] = open)}>
-			<Collapsible.Trigger
-				class="group flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md py-1 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-			>
-				<span class="inline-flex size-5 shrink-0 items-center justify-center"><Layers size={14} aria-hidden="true" /></span>
-				<span class="min-w-0 flex-1 truncate">{row.steps.map((step) => stepTitle(step)).join(' · ')}</span>
-				{#if failed}<StepStatus status={failed.status} />{/if}
-				<ChevronRight
-					size={14}
-					aria-hidden="true"
-					class="shrink-0 text-muted-foreground/60 transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none"
-				/>
-			</Collapsible.Trigger>
-			<Collapsible.Content>
-				<ol class="ml-2.5 flex min-w-0 flex-col border-l pl-3 sm:pl-4">
-					{#each row.steps as step (step.anchor)}<li class="min-w-0">{@render stepItem(step)}</li>{/each}
-				</ol>
-			</Collapsible.Content>
-		</Collapsible.Root>
-	</section>
 {/snippet}
 
 <Collapsible.Root
@@ -431,22 +359,17 @@
 			aria-label={m['workflows.task.path']()}
 			class="flex min-w-0 flex-col gap-1"
 		>
-			{#each shownSteps as row (row.key)}
-				{#each row.type === 'fold' ? row.steps : [row.step] as step (step.anchor)}{#each timeline.before[step.anchor] ?? [] as session (session.id)}{@render reviewRow(
-							session
-						)}{/each}{/each}
-				<li class="min-w-0">{#if row.type === 'fold'}{@render fold(row)}{:else}{@render stepItem(row.step)}{/if}</li>
+			{#each steps as step (step.anchor)}
+				{#each timeline.before[step.anchor] ?? [] as session (session.id)}{@render reviewRow(session)}{/each}
+				<li class="min-w-0">{@render stepItem(step)}</li>
 			{/each}
 			{#each timeline.after as session (session.id)}{@render reviewRow(session)}{/each}
 			<!-- Waiting with no step running: the next iteration picks these up here. -->
-			{#if conversation.pending.length && steps.length && !filtered}<li class="flex min-w-0 flex-col gap-3 py-2" data-step="pending">
+			{#if conversation.pending.length && steps.length}<li class="flex min-w-0 flex-col gap-3 py-2" data-step="pending">
 					{#each conversation.pending as placed (placed.message.id)}<AgentLiveMessage {placed} />{/each}
 				</li>{/if}
 		</ol>
-		{#if filtered && stepRows.length && !shownSteps.length}<div class="flex flex-wrap items-center gap-2" role="status">
-				<p class="text-sm text-muted-foreground">{m['tasks.filter_empty']()}</p>
-				<Button class="mobile-touch-targets" variant="ghost" size="sm" onclick={resetFilter}>{m['tasks.filter_reset']()}</Button>
-			</div>{/if}{/if}
+	{/if}
 	{#if run.failed}<div class="flex flex-wrap items-center gap-2">
 			<p role="alert" class="text-sm text-destructive">
 				{run.followsWorkflow ? m['workflows.task.load_failed']() : m['tasks.load_error']()}

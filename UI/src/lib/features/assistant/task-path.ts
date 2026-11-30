@@ -1,65 +1,21 @@
 import type { AgentTask, TaskTransition } from '$lib/api/agent-tasks';
-import type { WorkflowPauseEvent } from '$lib/api/workflows';
 import type { TimelineStep } from './agent-timeline';
 
-// The path a task took, for the sidebar: the steps of its timeline (see
-// agent-timeline.ts) with what a reader wants at a glance. Where it went
-// next and why, what a waiting step waits for, where and why it stopped,
-// and the pauses, resumes and moves to a newer workflow version where they
-// happened. A task without a workflow is its attempts, each with its state
-// changes. Compact is each step once, as it last went.
-
-/** What the step the task is on waits for. */
-export type PathWait =
-	| { kind: 'ci' | 'merge' | 'paused' }
-	| { kind: 'approval'; question: string }
-	// A limit the workflow stopped at, or whatever the task itself says.
-	| { kind: 'limit' | 'other'; text: string };
+// The sidebar pairs attempts with their state changes and links to the transcript.
 
 export interface PathStep {
 	kind: 'step';
 	/** The step's anchor in the agent view. */
 	key: string;
 	step: TimelineStep;
-	/** The step the task went to from here; its condition is why. */
-	next?: TimelineStep;
-	wait?: PathWait;
+	wait?: { kind: 'other'; text: string };
 	/** Why the task stopped here. */
 	stopped?: string;
 	/** A task without a workflow: the state changes of this attempt. */
 	changes: { state: string; reason: string; at: string }[];
 }
 
-export interface PathEvent {
-	kind: 'event';
-	key: string;
-	action: 'paused' | 'resumed' | 'moved' | 'switched';
-	at: string;
-	/** A move: the workflow versions it went from and to. */
-	from?: number;
-	to?: number;
-	workflow?: string;
-	node?: string;
-	sequence?: number;
-}
-
-export type PathEntry = PathStep | PathEvent;
-
-type Task = Pick<AgentTask, 'state' | 'reason' | 'generation'> & { workflow_paused_at?: string | null };
-
-function waitsFor(step: TimelineStep, task: Task, status: string | undefined): PathWait | undefined {
-	// An attempt that ended leaves its task waiting: for a review, or blocked.
-	const idle = !step.nodeId && ['awaiting_review', 'blocked', 'waiting_input'].includes(task.state);
-	if (!step.current || (step.status !== 'waiting' && !idle)) return undefined;
-	if (task.workflow_paused_at) return { kind: 'paused' };
-	if (status === 'paused') return { kind: 'limit', text: task.reason };
-	if (task.state === 'awaiting_review') {
-		if (step.nodeType === 'approval') return { kind: 'approval', question: step.question ?? '' };
-		if (step.nodeType === 'merge') return { kind: 'merge' };
-		if (step.nodeType === 'check' && step.check === 'ci') return { kind: 'ci' };
-	}
-	return { kind: 'other', text: task.reason };
-}
+type Task = Pick<AgentTask, 'state' | 'reason' | 'generation'>;
 
 type Changes = PathStep['changes'];
 
@@ -89,78 +45,22 @@ function attemptGenerations(steps: TimelineStep[], generation: number, groups: {
 	});
 }
 
-const eventAction: Partial<Record<WorkflowPauseEvent['action'], PathEvent['action']>> = {
-	paused: 'paused',
-	resumed: 'resumed',
-	version_switched: 'moved',
-	workflow_switched: 'switched'
-};
-
-/** The whole path, oldest first: every step, with what happened between them. */
-export function taskPath(
-	steps: TimelineStep[],
-	context: {
-		task: Task;
-		/** The workflow's own status ("paused" is a limit it stopped at). */
-		status?: string;
-		pauses?: WorkflowPauseEvent[];
-		/** A task without a workflow: its state changes. */
-		transitions?: TaskTransition[];
-	}
-): PathEntry[] {
-	const { task } = context;
-	const workflow = steps.some((step) => step.nodeId);
-	const groups = workflow ? [] : attemptChanges(context.transitions ?? []);
-	const generations = workflow ? [] : attemptGenerations(steps, task.generation, groups);
-	const events = (context.pauses ?? [])
-		.flatMap((event, index): PathEvent[] => {
-			const action = eventAction[event.action];
-			if (!action) return [];
-			const entry: PathEvent = { kind: 'event', key: `${action}-${index}`, action, at: event.at, from: event.from_version, to: event.to_version };
-			if (action === 'switched') {
-				entry.workflow = event.to_workflow_name;
-				entry.node = event.to_node_label || event.to_node;
-				entry.sequence = event.sequence;
-			}
-			return [entry];
-		})
-		.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-	const entries: PathEntry[] = [];
-	let placed = 0;
-	steps.forEach((step, index) => {
-		// What happened before this step began belongs to the one before it.
-		while (index > 0 && placed < events.length &&
-			(step.anchor === `step-${events[placed].sequence}` || Date.parse(events[placed].at) < Date.parse(step.startedAt)))
-			entries.push(events[placed++]);
-		const last = index === steps.length - 1;
-		entries.push({
-			kind: 'step',
-			key: step.anchor,
-			// An attempt is numbered like a visit: the task's own is the newest.
-			step: workflow ? step : { ...step, visit: generations[index] },
-			next: steps[index + 1]?.nodeId ? steps[index + 1] : undefined,
-			wait: waitsFor(step, task, context.status),
-			stopped: last && task.state === 'failed' ? task.reason || step.detail || step.reason || undefined : undefined,
-			changes: groups[generations[index] - 1]?.changes ?? []
-		});
-	});
-	entries.push(...events.slice(placed));
-	return entries;
+export function taskPath(steps: TimelineStep[], { task, transitions = [] }: { task: Task; transitions?: TaskTransition[] }): PathStep[] {
+	const groups = attemptChanges(transitions);
+	const generations = attemptGenerations(steps, task.generation, groups);
+	return steps.map((step, index) => ({
+		kind: 'step',
+		key: step.anchor,
+		step: { ...step, visit: generations[index] },
+		wait: step.current && (step.status === 'waiting' || ['awaiting_review', 'blocked', 'waiting_input'].includes(task.state))
+			? { kind: 'other', text: task.reason } : undefined,
+		stopped: index === steps.length - 1 && task.state === 'failed' ? task.reason || undefined : undefined,
+		changes: groups[generations[index] - 1]?.changes ?? []
+	}));
 }
 
-/**
- * What is shown before the reader asks for more: each step once, as it last
- * went, in the order the task last passed them, without the start. Attempts
- * are the last outcome and the one the task is on.
- */
-export function compactPath(entries: PathEntry[]): PathStep[] {
-	const steps = entries.filter((entry): entry is PathStep => entry.kind === 'step');
-	if (!steps.some((entry) => entry.step.nodeId)) return steps.slice(-2);
-	const latest = new Map<string, PathStep>();
-	for (const entry of steps) latest.set(entry.step.nodeId ?? entry.key, entry);
-	const kept = steps.filter((entry) => latest.get(entry.step.nodeId ?? entry.key) === entry);
-	const beyondStart = kept.filter((entry) => entry.step.nodeType !== 'start');
-	return beyondStart.length ? beyondStart : kept;
+export function compactPath(entries: PathStep[]): PathStep[] {
+	return entries.slice(-2);
 }
 
 /** How long a step took, rounded for a glance: seconds, minutes, then hours. */

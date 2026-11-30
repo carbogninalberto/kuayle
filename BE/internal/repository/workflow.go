@@ -351,29 +351,12 @@ func (r *WorkflowRepository) Version(ctx context.Context, ws, id uuid.UUID) (*do
 	return out, err
 }
 
-// validateGraphTx validates a graph, or a pipeline, against the profiles
+// validatePipelineTx validates a pipeline against the profiles
 // that exist now, read under the same transaction that saves it.
-func validateGraphTx(ctx context.Context, tx *sqlx.Tx, ws uuid.UUID, raw json.RawMessage) (json.RawMessage, error) {
-	var document any
-	var validate func(map[uuid.UUID]domain.AgentProfile) []domain.WorkflowIssue
-	if domain.WorkflowKind(raw) == domain.WorkflowKindPipeline {
-		pipeline, err := domain.ParsePipeline(raw)
-		if err != nil {
-			return nil, err
-		}
-		document = pipeline
-		validate = func(profiles map[uuid.UUID]domain.AgentProfile) []domain.WorkflowIssue {
-			return domain.ValidatePipeline(*pipeline, profiles)
-		}
-	} else {
-		graph, err := domain.ParseWorkflowGraph(raw)
-		if err != nil {
-			return nil, err
-		}
-		document = graph
-		validate = func(profiles map[uuid.UUID]domain.AgentProfile) []domain.WorkflowIssue {
-			return domain.ValidateWorkflowGraph(*graph, profiles)
-		}
+func validatePipelineTx(ctx context.Context, tx *sqlx.Tx, ws uuid.UUID, raw json.RawMessage) (json.RawMessage, error) {
+	pipeline, err := domain.ParsePipeline(raw)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM agent_profiles WHERE workspace_id=$1 FOR SHARE`, ws); err != nil {
 		return nil, err
@@ -382,10 +365,10 @@ func validateGraphTx(ctx context.Context, tx *sqlx.Tx, ws uuid.UUID, raw json.Ra
 	if err != nil {
 		return nil, err
 	}
-	if issues := validate(profiles); len(issues) > 0 {
+	if issues := domain.ValidatePipeline(*pipeline, profiles); len(issues) > 0 {
 		return nil, &domain.WorkflowInvalidError{Issues: issues}
 	}
-	return json.Marshal(document)
+	return json.Marshal(pipeline)
 }
 
 // usesProfile matches a version whose graph steps, pipeline roster or lead
@@ -396,31 +379,17 @@ const usesProfile = `(v.graph->'nodes' @> jsonb_build_array(jsonb_build_object('
 // CreateWorkflow saves a new workflow and its first version. An invalid
 // graph is refused with every validation issue.
 func (r *WorkflowRepository) CreateWorkflow(ctx context.Context, ws, actor uuid.UUID, name, description string, graph json.RawMessage, action string) (*WorkflowDetail, error) {
-	return r.createWorkflow(ctx, ws, actor, name, description, graph, action, nil)
-}
-
-// CreateStandardOverride stores the workspace's first edit of the built-in
-// Standard workflow. A concurrent first edit loses with ErrWorkflowStale.
-func (r *WorkflowRepository) CreateStandardOverride(ctx context.Context, ws, actor uuid.UUID, description string, graph json.RawMessage) (*WorkflowDetail, error) {
-	key := domain.StandardWorkflowID
-	return r.createWorkflow(ctx, ws, actor, "Standard", description, graph, "standard_edited", &key)
-}
-
-func (r *WorkflowRepository) createWorkflow(ctx context.Context, ws, actor uuid.UUID, name, description string, graph json.RawMessage, action string, builtinKey *string) (*WorkflowDetail, error) {
 	tx, err := r.beginManage(ctx, ws, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	normalized, err := validateGraphTx(ctx, tx, ws, graph)
+	normalized, err := validatePipelineTx(ctx, tx, ws, graph)
 	if err != nil {
 		return nil, err
 	}
 	var workflow domain.Workflow
-	err = tx.GetContext(ctx, &workflow, `INSERT INTO workflows(workspace_id,name,description,latest_version,created_by,builtin_key) VALUES($1,$2,$3,1,$4,$5) RETURNING *`, ws, name, description, actor, builtinKey)
-	if uniqueViolation(err) && builtinKey != nil {
-		return nil, ErrWorkflowStale
-	}
+	err = tx.GetContext(ctx, &workflow, `INSERT INTO workflows(workspace_id,name,description,latest_version,created_by) VALUES($1,$2,$3,1,$4) RETURNING *`, ws, name, description, actor)
 	if uniqueViolation(err) {
 		return nil, ErrWorkflowNameTaken
 	}
@@ -459,7 +428,7 @@ func (r *WorkflowRepository) SaveVersion(ctx context.Context, ws, id, actor uuid
 	if workflow.LatestVersion != expectedVersion {
 		return nil, ErrWorkflowStale
 	}
-	normalized, err := validateGraphTx(ctx, tx, ws, graph)
+	normalized, err := validatePipelineTx(ctx, tx, ws, graph)
 	if err != nil {
 		return nil, err
 	}

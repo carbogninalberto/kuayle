@@ -58,86 +58,23 @@ const baseTask = (over: any = {}) => ({
 	machine_id: 'machine-1',
 	checkout_id: 'checkout-1',
 	run_id: 'run-impl',
-	workflow_version_id: 'version-1',
-	workflow_node: 'implement',
-	workflow_status: 'running',
 	created_at: time,
 	updated_at: at(4),
 	...over
 });
-const node = (id: string, type: string, label: string, profile_id?: string) => ({
-	id,
-	type,
-	label,
-	profile_id,
-	position: { x: 0, y: 0 }
-});
-const step = (sequence: number, node_id: string, node_type: string, entered: number, over: any = {}) => ({
-	task_id: 'task-1',
-	sequence,
-	node_id,
-	node_type,
-	visit: 1,
-	reason: '',
-	detail: '',
-	entered_at: at(entered),
-	...over
-});
-const run = (id: string, sequence: number, provider: string, status: string, over: any = {}) => ({
+const run = (id: string, provider: string, status: string, over: any = {}) => ({
 	id,
 	task_id: 'task-1',
-	step: sequence,
-	provider,
+	provider_id: provider,
 	model: provider === 'claude-code' ? 'claude-opus-5-5' : 'gpt-5',
 	status,
 	created_at: at(4),
 	...over
 });
-const profile = (id: string, name: string, harness: string, behaviour: string) => ({
-	id,
-	workspace_id: 'workspace-1',
-	name,
-	role: '',
-	behaviour,
-	harness,
-	model: '',
-	effort: '',
-	instructions: '',
-	skill_ids: [],
-	created_at: time,
-	updated_at: time
-});
-// A planner finished; the implementer is on its step.
-const workflow = (harness = 'claude-code') => ({
-	workflow_id: 'workflow-1',
-	name: 'Plan and build',
-	version: 1,
-	builtin: false,
-	graph: {
-		nodes: [node('start', 'start', 'Start'), node('plan', 'agent', 'Plan', 'p-plan'), node('implement', 'agent', 'Implement', 'p-impl')],
-		edges: [],
-		budget: {}
-	},
-	node: 'implement',
-	status: 'running',
-	visits: { start: 1, plan: 1, implement: 1 },
-	iterations: 2,
-	sequence: 3,
-	steps: [
-		step(1, 'start', 'start', 0, { outcome: 'else', finished_at: at(0) }),
-		step(2, 'plan', 'agent', 0, { generation: 1, outcome: 'agent_finished', finished_at: at(4), plan: 'Add the endpoint, then the tests.' }),
-		step(3, 'implement', 'agent', 4, { generation: 2 })
-	] as any[],
-	runs: [
-		run('run-plan', 2, 'claude-code', 'succeeded', { created_at: at(0), completed_at: at(4) }),
-		run('run-impl', 3, harness, 'running')
-	] as any[],
-	profiles: [profile('p-plan', 'Planner', 'claude-code', 'plans'), profile('p-impl', 'Builder', harness, 'changes_code')],
-	can_decide: false,
-	task_state: 'running',
-	task_reason: '',
-	task_generation: 2
-});
+const attempts = (harness = 'claude-code') => [
+	run('run-plan', 'claude-code', 'succeeded', { created_at: at(0), completed_at: at(4) }),
+	run('run-impl', harness, 'running')
+];
 
 async function fixture(page: Page) {
 	const conversation = {
@@ -153,7 +90,6 @@ async function fixture(page: Page) {
 	const issue = { id: 'issue-1', identifier: 'ENG-1', title: 'Implement search', status: 'todo', description: '' };
 	const state = {
 		task: baseTask() as any,
-		workflow: workflow() as any,
 		logs: {
 			'run-plan': lines('run-plan', 1, [text('Add the endpoint, then the tests.')]),
 			'run-impl': lines('run-impl', 5, [
@@ -166,7 +102,7 @@ async function fixture(page: Page) {
 		} as Record<string, any[]>,
 		liveMessages: [] as any[],
 		// A task without a workflow lists its attempts.
-		runs: [] as any[],
+		runs: attempts() as any[],
 		// What the composer posted: the body and how it was sent.
 		sends: [] as { body: string; mode?: string }[],
 		// The next send is refused with this.
@@ -209,7 +145,6 @@ async function fixture(page: Page) {
 		const match = path.match(/\/agent-tasks\/task-1(\/.*)?$/);
 		if (match) {
 			const rest = match[1] ?? '';
-			if (rest === '/workflow') return route.fulfill({ json: state.workflow });
 			if (rest === '/runs') return route.fulfill({ json: { runs: state.runs } });
 			if (rest === '/live-messages' && route.request().method() === 'POST') {
 				const input = route.request().postDataJSON();
@@ -355,7 +290,7 @@ test('a message sent from the running step is shown inline with its state, and t
 	const { state, deliver, agentSays } = await fixture(page);
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto(agentUrl);
-	const running = page.locator('#step-3');
+	const running = page.locator('#run-run-impl');
 	await expect(running.getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
 
 	// A transcript and a composer: no thread of its own, the target chip identifies its recipient.
@@ -378,7 +313,7 @@ test('a message sent from the running step is shown inline with its state, and t
 	await expect(mine).toContainText('Keep the v1 route working');
 	await expect(mine).toHaveAttribute('data-state', 'queued');
 	await expect(mine.getByRole('img', { name: 'Waiting for the agent' })).toBeVisible();
-	await expect(page.locator('#step-2').getByRole('article', { name: 'You' })).toHaveCount(0);
+	await expect(page.locator('#run-run-plan').getByRole('article', { name: 'You' })).toHaveCount(0);
 
 	// Delivered: the icon changes, and the message takes its place in the session.
 	deliver(1, at(5, 30));
@@ -426,20 +361,15 @@ test('a message sent from the running step is shown inline with its state, and t
 
 	// A reload shows the same conversation.
 	await page.reload();
-	await expect(page.locator('#step-3').getByRole('article', { name: 'You' })).toHaveCount(2);
-	await expect(page.locator('#step-3').getByRole('img', { name: 'Replied' })).toBeVisible();
+	await expect(page.locator('#run-run-impl').getByRole('article', { name: 'You' })).toHaveCount(2);
+	await expect(page.locator('#run-run-impl').getByRole('img', { name: 'Replied' })).toBeVisible();
 });
 
 test('a message the agent never answered is flagged while the work goes on, inside its step', async ({ page }) => {
 	const { state } = await fixture(page);
 	// The attempt succeeded and its work was published: a missing reply never fails it.
-	state.task = baseTask({ state: 'awaiting_review', reason: 'Pull request opened; waiting for review', workflow_status: 'waiting' });
-	state.workflow = {
-		...workflow(),
-		status: 'waiting',
-		steps: workflow().steps.map((item: any) => (item.sequence === 3 ? { ...item, outcome: 'agent_finished', finished_at: at(12) } : item)),
-		runs: [workflow().runs[0], run('run-impl', 3, 'claude-code', 'succeeded', { completed_at: at(12) })]
-	};
+	state.task = baseTask({ state: 'awaiting_review', reason: 'Pull request opened; waiting for review' });
+	state.runs = [state.runs[0], run('run-impl', 'claude-code', 'succeeded', { completed_at: at(12) })];
 	state.liveMessages = [
 		{
 			id: 'to-1',
@@ -461,7 +391,7 @@ test('a message the agent never answered is flagged while the work goes on, insi
 		}
 	];
 	await page.goto(agentUrl);
-	const step = page.locator('#step-3');
+	const step = page.locator('#run-run-impl');
 	const message = step.getByRole('article', { name: 'Assistant for you' });
 	await expect(message).toHaveAttribute('data-state', 'unanswered');
 	await expect(message.getByRole('img', { name: 'No reply' })).toBeVisible();
@@ -476,11 +406,11 @@ test('a message the agent never answered is flagged while the work goes on, insi
 	await expect(header.getByRole('img', { name: 'No reply' })).toHaveCount(0);
 });
 
-test('interrupt and send stops the turn and the message is taken up in the same step', async ({ page }, testInfo) => {
+test('interrupt and send stops the turn and the message is taken up by the next attempt', async ({ page }, testInfo) => {
 	const { state, emit, deliver } = await fixture(page);
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto(agentUrl);
-	await expect(page.locator('#step-3').getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
+	await expect(page.locator('#run-run-impl').getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
 	const interrupt = composerButton(page, 'Interrupt and send');
 	await expect(interrupt).toBeDisabled();
 	await expect(composerButton(page, 'Send and start now')).toHaveCount(0);
@@ -511,24 +441,20 @@ test('interrupt and send stops the turn and the message is taken up in the same 
 
 	// The step continues as a new attempt, whose prompt carries the message.
 	state.task = baseTask({ generation: 3, run_id: 'run-impl-2', state: 'running', reason: 'Native coding harness started', updated_at: at(11) });
-	state.workflow = {
-		...state.workflow,
-		steps: state.workflow.steps.map((item: any) => (item.sequence === 3 ? { ...item, generation: 3 } : item)),
-		runs: [
-			state.workflow.runs[0],
-			run('run-impl', 3, 'claude-code', 'cancelled', { completed_at: at(10) }),
-			run('run-impl-2', 3, 'claude-code', 'running', { created_at: at(11) })
-		]
-	};
+	state.runs = [
+		state.runs[0],
+		run('run-impl', 'claude-code', 'cancelled', { completed_at: at(10) }),
+		run('run-impl-2', 'claude-code', 'running', { created_at: at(11) })
+	];
 	state.logs['run-impl-2'] = lines('run-impl-2', 12, [text('Keeping the column; rewriting the migration.')]);
 	emit('task.state_changed', state.task);
 	deliver(1, at(11), 'run-impl-2', 'prompt');
-	const step = page.locator('#step-3');
+	const step = page.locator('#run-run-impl-2');
 	const mine = step.getByRole('article', { name: 'You' });
 	await expect(mine).toContainText('the migration must not drop the column');
 	await expect(mine.getByRole('img', { name: 'Delivered at the next iteration' })).toBeVisible();
 	await expect(step.getByText('Keeping the column; rewriting the migration.')).toBeVisible();
-	await expect(page.locator('ol[aria-label] > li section[data-step="agent"]')).toHaveCount(2, { timeout: 10_000 });
+	await expect(page.locator('ol[aria-label] > li section[data-step="agent"]')).toHaveCount(3, { timeout: 10_000 });
 	await expect(interrupt).toBeVisible();
 
 	// Ctrl+Enter is the same action from the keyboard.
@@ -540,7 +466,7 @@ test('interrupt and send stops the turn and the message is taken up in the same 
 
 test('a task without a workflow is interrupted like any other', async ({ page }) => {
 	const { state } = await fixture(page);
-	state.task = baseTask({ workflow_version_id: null, workflow_node: null, workflow_status: null, run_id: 'run-1', generation: 1 });
+	state.task = baseTask({ run_id: 'run-1', generation: 1 });
 	state.runs = [{ id: 'run-1', provider_id: 'claude-code', model: 'claude-opus-5-5', status: 'running', created_at: at(4), started_at: at(4) }];
 	state.logs['run-1'] = lines('run-1', 5, [text('Starting with the endpoint.')]);
 	await page.goto(agentUrl);
@@ -555,21 +481,16 @@ test('a task without a workflow is interrupted like any other', async ({ page })
 
 test('starting now on a waiting task asks once, naming what it gives up', async ({ page }) => {
 	const { state } = await fixture(page);
-	state.task = baseTask({ state: 'awaiting_review', reason: 'Workflow · waiting for CI on the pull request', workflow_status: 'waiting' });
-	state.workflow = {
-		...workflow(),
-		status: 'waiting',
-		steps: workflow().steps.map((item: any) => (item.sequence === 3 ? { ...item, outcome: 'agent_finished', finished_at: at(12) } : item)),
-		runs: [workflow().runs[0], run('run-impl', 3, 'claude-code', 'succeeded', { completed_at: at(12) })]
-	};
+	state.task = baseTask({ state: 'awaiting_review', reason: 'Waiting for pull request review' });
+	state.runs = [state.runs[0], run('run-impl', 'claude-code', 'succeeded', { completed_at: at(12) })];
 	await page.goto(agentUrl);
-	await expect(page.locator('#step-3')).toBeVisible();
+	await expect(page.locator('#run-run-impl')).toBeVisible();
 	const start = composerButton(page, 'Send and start now');
 	await composer(page).fill('CI is flaky: rerun with the retry flag');
 	// The shortcut does not act behind the person's back: it asks, as the button does.
 	await composer(page).press('Control+Enter');
 	const dialog = page.getByRole('alertdialog', { name: 'Start a new iteration now?' });
-	await expect(dialog).toContainText('The task is waiting: Workflow · waiting for CI on the pull request.');
+	await expect(dialog).toContainText('The task is waiting: Waiting for pull request review.');
 	await expect(dialog).toContainText('Starting now gives that up');
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(dialog).toHaveCount(0);
@@ -604,7 +525,7 @@ for (const width of [1600, 390]) {
 test('an agent question is answered from where it was asked, and the answer names it', async ({ page }) => {
 	const { state, agentSays } = await fixture(page);
 	await page.goto(agentUrl);
-	const running = page.locator('#step-3');
+	const running = page.locator('#run-run-impl');
 	await expect(running.getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
 	agentSays('question-1', 'Keep the v1 route?\nIt is still used by the mobile app.', 8, { kind: 'question' });
 	const question = running.getByRole('article', { name: 'Agent' }).filter({ hasText: 'Keep the v1 route?' });
@@ -634,7 +555,7 @@ test('an agent question is answered from where it was asked, and the answer name
 test('a harness without a mid-turn hook has one action: its message interrupts it', async ({ page }) => {
 	const { state } = await fixture(page);
 	state.task = baseTask({ provider: 'codex', model: 'gpt-5' });
-	state.workflow = workflow('codex');
+	state.runs = attempts('codex');
 	state.logs['run-impl'] = [];
 	await page.goto(agentUrl);
 	await expect(composer(page)).toBeVisible();
@@ -648,13 +569,9 @@ test('a harness without a mid-turn hook has one action: its message interrupts i
 test('with no step running a message waits after the last step, or starts an iteration now', async ({ page }) => {
 	const { state, emit, deliver } = await fixture(page);
 	state.task = baseTask({ state: 'failed', reason: 'Native coding iteration failed; stopping execution before retry' });
-	state.workflow = {
-		...workflow(),
-		status: 'failed',
-		runs: [workflow().runs[0], run('run-impl', 3, 'claude-code', 'failed', { completed_at: at(8) })]
-	};
+	state.runs = [state.runs[0], run('run-impl', 'claude-code', 'failed', { completed_at: at(8) })];
 	await page.goto(agentUrl);
-	await expect(page.locator('#step-3').getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
+	await expect(page.locator('#run-run-impl').getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
 	const start = composerButton(page, 'Send and start now');
 	await expect(start).toBeDisabled();
 	await expect(composerButton(page, 'Interrupt and send')).toHaveCount(0);
@@ -666,7 +583,7 @@ test('with no step running a message waits after the last step, or starts an ite
 	const pending = thread(page).locator('[data-step="pending"]');
 	await expect(pending.getByRole('article', { name: 'You' })).toContainText('Try the other fixture');
 	await expect(pending.getByRole('img', { name: 'Waiting for the agent' })).toBeVisible();
-	await expect(page.locator('#step-3').getByRole('article', { name: 'You' })).toHaveCount(0);
+	await expect(page.locator('#run-run-impl').getByRole('article', { name: 'You' })).toHaveCount(0);
 	// It follows the last step.
 	expect(
 		await thread(page)
@@ -693,21 +610,12 @@ test('with no step running a message waits after the last step, or starts an ite
 	await expect(thread(page).getByText("Started to deliver a message from the task's owner")).toBeVisible();
 	await thread(page).getByRole('button', { name: 'Show less', exact: true }).click();
 	state.task = { ...state.task, state: 'running' };
-	state.workflow = {
-		...state.workflow,
-		status: 'running',
-		sequence: 4,
-		steps: [
-			...state.workflow.steps.map((item: any) => (item.sequence === 3 ? { ...item, outcome: 'retried', finished_at: at(9) } : item)),
-			step(4, 'implement', 'agent', 10, { generation: 3, visit: 2 })
-		],
-		runs: [...state.workflow.runs, run('run-impl-2', 4, 'claude-code', 'running', { created_at: at(10) })]
-	};
+	state.runs = [...state.runs, run('run-impl-2', 'claude-code', 'running', { created_at: at(10) })];
 	state.logs['run-impl-2'] = lines('run-impl-2', 11, [text('Switching fixtures.')]);
 	emit('task.state_changed', state.task);
 	deliver(1, at(10), 'run-impl-2', 'prompt');
 	deliver(2, at(10, 1), 'run-impl-2', 'prompt');
-	const resumed = page.locator('#step-4');
+	const resumed = page.locator('#run-run-impl-2');
 	await expect(resumed.getByRole('article', { name: 'You' })).toHaveCount(2);
 	await expect(pending).toHaveCount(0);
 	await expect(start).toHaveCount(0);
@@ -717,11 +625,7 @@ test('with no step running a message waits after the last step, or starts an ite
 test('starting an iteration on merged work asks first and sends the same message confirmed', async ({ page }) => {
 	const { state } = await fixture(page);
 	state.task = baseTask({ state: 'failed', reason: 'Native coding iteration failed; stopping execution before retry' });
-	state.workflow = {
-		...workflow(),
-		status: 'failed',
-		runs: [workflow().runs[0], run('run-impl', 3, 'claude-code', 'failed', { completed_at: at(8) })]
-	};
+	state.runs = [state.runs[0], run('run-impl', 'claude-code', 'failed', { completed_at: at(8) })];
 	state.merged = { number: 12, url: 'https://github.com/acme/app/pull/12', repository: 'acme/app' };
 	await page.goto(agentUrl);
 	const start = composerButton(page, 'Send and start now');
@@ -753,17 +657,17 @@ test('starting an iteration on merged work asks first and sends the same message
 test('a finished task and another person\'s task have no composer', async ({ page }) => {
 	const { state } = await fixture(page);
 	state.task = baseTask({ state: 'completed', reason: 'Merged' });
-	state.workflow = { ...workflow(), status: 'done' };
+	state.runs[1].status = 'succeeded';
 	await page.goto(agentUrl);
-	await expect(page.locator('#step-3')).toBeVisible();
+	await expect(page.locator('#run-run-impl')).toBeVisible();
 	await expect(composer(page)).toHaveCount(0);
 	// The assistant's composer does not stand in for it.
 	await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0);
 
 	state.task = baseTask({ creator_id: 'user-2' });
-	state.workflow = workflow();
+	state.runs = attempts();
 	await page.reload();
-	await expect(page.locator('#step-3')).toBeVisible();
+	await expect(page.locator('#run-run-impl')).toBeVisible();
 	await expect(composer(page)).toHaveCount(0);
 });
 
@@ -771,7 +675,7 @@ test('the conversation fits a phone', async ({ page }, testInfo) => {
 	const { state, deliver, agentSays } = await fixture(page);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(agentUrl);
-	const running = page.locator('#step-3');
+	const running = page.locator('#run-run-impl');
 	await expect(running.getByRole('button', { name: /Ran 2 commands/ })).toBeVisible();
 	await composer(page).fill('Keep the v1 route working, and do not rename the query parameter that the mobile app still sends');
 	await composerButton(page, 'Send').click();

@@ -20,7 +20,7 @@
 	// works on it and what it used, beside the room. A task on a pipeline
 	// shows its phases with the current one and what it waits for, and its
 	// roster with who works now; any other task shows the steps it took (its
-	// path). The budget is the turns or iterations used of the workflow's
+	// path). The budget is the turns used of the pipeline's
 	// limit and what the runs cost. It reads the task's shared run
 	// (useTaskRun), so it adds no request of its own. Mounted per task.
 	let { chat, task, onclose }: { chat: ConversationState; task: AgentTask; onclose: () => void } = $props();
@@ -33,18 +33,14 @@
 		pipeline ? pipelineMembers(pipeline, run.view?.runs, run.view?.profiles ?? [], task) : []
 	);
 	const blocker=$derived(roomBlocker(task));
- const budget = $derived(
-		budgetUse(run.followsWorkflow ? run.view : null, pipeline, task.workflow_budget_extensions ?? 0)
-	);
+	const budget = $derived(budgetUse(run.view, pipeline, task.workflow_budget_extensions ?? 0));
 	const spent = $derived(usageParts(run.usage, getLocale()).length > 0);
 	const name = $derived(run.view && run.followsWorkflow ? (run.view.builtin ? m['workflows.standard']() : run.view.name) : '');
 
 	const budgetText = (use: BudgetUse) =>
 		use.max
-			? (use.unit === 'turns' ? m['tasks.budget_turns'] : m['tasks.budget_iterations'])({ used: use.used, max: use.max })
-			: use.unit === 'turns'
-				? m['tasks.member_turns']({ count: use.used })
-				: m['workflows.task.iterations']({ count: use.used });
+			? m['tasks.budget_turns']({ used: use.used, max: use.max })
+			: m['tasks.member_turns']({ count: use.used });
 	const heading = 'text-xs font-medium text-muted-foreground';
 </script>
 

@@ -27,7 +27,7 @@
 	import RouteEdge from './RouteEdge.svelte';
 	import { nodeAccent } from './node-style';
 	import type { WorkflowNodeType } from '$lib/api/workflows';
-	import { conditionLabel, issueLabel, profileTitle, warningLabels } from './labels';
+	import { conditionLabel, issueLabel, profileTitle } from './labels';
 	import {
 		centreOn,
 		extent,
@@ -48,7 +48,6 @@
 		graph,
 		profiles,
 		issues = [],
-		warnings = [],
 		selection = null,
 		run,
 		label,
@@ -67,7 +66,6 @@
 		profiles: AgentProfile[];
 		issues?: WorkflowIssue[];
 		/** Problems that do not stop a save, shown on their step. */
-		warnings?: WorkflowIssue[];
 		selection?: Selection;
 		run?: ReturnType<typeof runOverlay>;
 		label: string;
@@ -147,7 +145,6 @@
 				node,
 				subtitle: describe ? describe(node) : subtitle(node),
 				problems: (placed.nodes.get(node.id) ?? []).map((issue) => issueLabel(issue.code, issue.message)),
-				warnings: warningLabels(warnings, node.id),
 				current: run?.current === node.id,
 				visited: run?.visited.has(node.id),
 				visits: run ? (run.visits[node.id] ?? 0) : undefined,
@@ -172,7 +169,6 @@
 			return ids.map((id) => conditionLabel(graph.edges.find((e) => e.id === id)?.condition ?? '')).join(' / ');
 		};
 		edges = graph.edges.map((edge) => {
-			const fired = run?.fired.get(edge.id);
 			const route = routed.get(edge.id);
 			const self = edge.source === edge.target;
 			const source = graph.nodes.find((n) => n.id === edge.source);
@@ -191,28 +187,13 @@
 							data: { route, sourceWidth: nodeWidth(source.type), targetWidth: nodeWidth(target.type) }
 						}
 					: {}),
-				label: !edgeLabels
-					? undefined
-					: fired && fired.count > 1
-						? `${conditionLabel(edge.condition)} ×${fired.count}`
-						: pairLabel(edge),
+				label: edgeLabels ? pairLabel(edge) : undefined,
 				selected: selection?.kind === 'edge' && selection.id === edge.id,
 				hidden: self,
 				deletable: false,
-				animated: !prefersReducedMotion.current && !!fired && run?.current === edge.target,
 				markerEnd: { type: MarkerType.ArrowClosed },
-				class: problem
-					? 'workflow-edge-problem'
-					: fired
-						? 'workflow-edge-fired'
-						: run
-							? 'workflow-edge-idle'
-							: undefined,
-				ariaLabel: !edgeLabels
-					? undefined
-					: fired
-						? `${conditionLabel(edge.condition)}: ${fired.reason}`
-						: conditionLabel(edge.condition)
+				class: problem ? 'workflow-edge-problem' : run ? 'workflow-edge-idle' : undefined,
+				ariaLabel: edgeLabels ? conditionLabel(edge.condition) : undefined
 			};
 		});
 	});
@@ -328,10 +309,6 @@
 	}
 	.workflow-canvas :global(.workflow-edge-problem .svelte-flow__edge-path) {
 		stroke: var(--destructive);
-		stroke-width: 2;
-	}
-	.workflow-canvas :global(.workflow-edge-fired .svelte-flow__edge-path) {
-		stroke: var(--primary);
 		stroke-width: 2;
 	}
 	.workflow-canvas :global(.workflow-edge-idle .svelte-flow__edge-path) {

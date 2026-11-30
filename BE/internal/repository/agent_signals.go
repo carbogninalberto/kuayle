@@ -232,22 +232,6 @@ func (r *AgentTaskRepository) RecordCIDetails(ctx context.Context, ws uuid.UUID,
 			followUps = append(followUps, *followUp)
 		}
 	}
-	// Workflow CI steps that found failed check runs no webhook reported
-	// wait for the same read (KUA-215).
-	var steps []struct {
-		TaskID   uuid.UUID `db:"task_id"`
-		Sequence int       `db:"sequence"`
-	}
-	if err := r.db.SelectContext(ctx, &steps, `SELECT s.task_id,s.sequence FROM agent_task_workflow_steps s JOIN agent_tasks t ON t.id=s.task_id
- WHERE t.workspace_id=$1 AND s.finished_at IS NULL AND s.node_type='check' AND s.ci IS NOT NULL AND s.ci->>'head'=$3 AND LOWER(s.ci->>'repository')=LOWER($2)
- AND s.ci->>'details_since' IS NOT NULL AND COALESCE(s.ci->>'details_read','')<>'true' ORDER BY s.entered_at LIMIT 20`, ws, repository, headSHA); err != nil {
-		return followUps, err
-	}
-	for _, step := range steps {
-		if err := r.recordWorkflowCIDetails(ctx, step.TaskID, step.Sequence, summary); err != nil {
-			return followUps, err
-		}
-	}
 	return followUps, nil
 }
 
@@ -261,7 +245,7 @@ func (r *AgentTaskRepository) RecordCIDetails(ctx context.Context, ws uuid.UUID,
 func (r *AgentTaskRepository) WakeBaseBranchWaits(ctx context.Context, ws uuid.UUID, repository, branch string) (int, error) {
 	res, err := r.db.ExecContext(ctx, `UPDATE agent_tasks t SET workflow_wake_at=LEAST(t.workflow_wake_at,now())
  WHERE t.workspace_id=$1 AND t.kind='implement' AND t.workflow_version_id IS NOT NULL AND t.state='awaiting_review' AND t.workflow_status='waiting'
- AND EXISTS(SELECT 1 FROM dev_machine_git_refs g WHERE g.agent_run_id=CASE WHEN t.pipeline THEN `+pipelinePublicationRun+` ELSE `+reviewPublicationRun+` END AND g.workspace_id=t.workspace_id
+ AND EXISTS(SELECT 1 FROM dev_machine_git_refs g WHERE g.agent_run_id=CASE WHEN t.pipeline THEN `+pipelinePublicationRun+` ELSE t.run_id END AND g.workspace_id=t.workspace_id
   AND g.ref_type='pull_request' AND g.source='published' AND g.pull_request_number IS NOT NULL AND LOWER(g.repository_full_name)=LOWER($2))
  AND COALESCE((SELECT NULLIF(k.base_branch,'') FROM dev_machine_checkouts k WHERE k.id=t.checkout_id AND k.workspace_id=t.workspace_id),'main')=$3`, ws, repository, branch)
 	if err != nil {
@@ -269,30 +253,6 @@ func (r *AgentTaskRepository) WakeBaseBranchWaits(ctx context.Context, ws uuid.U
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
-}
-
-// recordWorkflowCIDetails stores a details read on the CI step the task
-// still waits on, under the task lock, and wakes the task to read it.
-func (r *AgentTaskRepository) recordWorkflowCIDetails(ctx context.Context, taskID uuid.UUID, sequence int, summary string) error {
-	tx, task, err := r.transaction(ctx, taskID, false)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if task.WorkflowSequence != sequence {
-		return tx.Commit()
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE agent_task_workflow_steps SET ci=ci||jsonb_build_object('details_read',true,'details',$3::text)
- WHERE task_id=$1 AND sequence=$2 AND finished_at IS NULL AND ci->>'details_since' IS NOT NULL AND COALESCE(ci->>'details_read','')<>'true'`, taskID, sequence, domain.TruncateBytes(summary, domain.CIFailureSummaryBytes))
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		if _, err = tx.ExecContext(ctx, `UPDATE agent_tasks SET workflow_wake_at=now() WHERE id=$1 AND state='awaiting_review' AND workflow_status='waiting'`, taskID); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 func (r *AgentTaskRepository) recordCIDetails(ctx context.Context, taskID, signalID uuid.UUID, summary string) (*domain.AgentTaskFollowUp, error) {
@@ -482,3 +442,9 @@ func (r *AgentTaskRepository) PendingFollowUps(ctx context.Context, limit int) (
 	}
 	return followUps, nil
 }
+
+// failedCIOutcomes and passedCIOutcomes classify GitHub check suite conclusions.
+var (
+	failedCIOutcomes = map[string]bool{"failure": true, "timed_out": true, "cancelled": true, "action_required": true, "startup_failure": true}
+	passedCIOutcomes = map[string]bool{"success": true, "neutral": true, "skipped": true}
+)
