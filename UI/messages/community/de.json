@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow erstellt",
 	"workflows.builtin": "Integriert",
 	"workflows.read_only": "Schreibgeschützt",
+	"workflows.graph_removed": "Dies war ein Graph-Workflow. Graph-Workflows wurden entfernt, daher kann er keine Aufgabe mehr starten; erstelle ihn als Pipeline neu.",
 	"workflows.version": "Version {version}",
 	"workflows.default_badge": "Standard",
 	"workflows.set_default": "Als Standard festlegen",

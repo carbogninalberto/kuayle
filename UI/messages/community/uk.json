@@ -3813,6 +3813,7 @@
 	"workflows.created": "Робочий процес створено",
 	"workflows.builtin": "Вбудований",
 	"workflows.read_only": "Лише читання",
+	"workflows.graph_removed": "Це був графовий робочий процес. Графові процеси видалено, тому він більше не може запускати завдання; створіть його знову як конвеєр.",
 	"workflows.version": "Версія {version}",
 	"workflows.default_badge": "Типовий",
 	"workflows.set_default": "Зробити типовим",

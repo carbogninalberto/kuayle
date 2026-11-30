@@ -3813,6 +3813,7 @@
 	"workflows.created": "תהליך העבודה נוצר",
 	"workflows.builtin": "מובנה",
 	"workflows.read_only": "קריאה בלבד",
+	"workflows.graph_removed": "זה היה תהליך עבודה מסוג גרף. תהליכי גרף הוסרו, ולכן הוא אינו יכול עוד להתחיל משימה; צרו אותו מחדש כ-pipeline.",
 	"workflows.version": "גרסה {version}",
 	"workflows.default_badge": "ברירת מחדל",
 	"workflows.set_default": "הגדרה כברירת מחדל",

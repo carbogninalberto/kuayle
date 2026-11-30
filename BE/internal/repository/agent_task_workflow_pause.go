@@ -43,6 +43,8 @@ const (
 	workflowPausingReason = "Pausing: stopping the agent"
 	workflowPausedReason  = "Paused"
 	workflowResumedReason = "Resumed"
+	// The reason of a paused graph task once graphs were removed (migration 216).
+	removedGraphPausedReason = "Paused; its graph workflow was removed. Retry to continue on the Standard flow"
 )
 
 // ComputeWorkflowPause decides what a pause request does to the task. run is

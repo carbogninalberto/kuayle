@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow creato",
 	"workflows.builtin": "Predefinito",
 	"workflows.read_only": "Sola lettura",
+	"workflows.graph_removed": "Questo era un workflow a grafo. I workflow a grafo sono stati rimossi, quindi non può più avviare un task; ricrealo come pipeline.",
 	"workflows.version": "Versione {version}",
 	"workflows.default_badge": "Predefinito",
 	"workflows.set_default": "Rendi predefinito",

@@ -3813,6 +3813,7 @@
 	"workflows.created": "İş akışı oluşturuldu",
 	"workflows.builtin": "Yerleşik",
 	"workflows.read_only": "Salt okunur",
+	"workflows.graph_removed": "Bu bir grafik iş akışıydı. Grafik iş akışları kaldırıldı, bu yüzden artık görev başlatamaz; bir pipeline olarak yeniden oluşturun.",
 	"workflows.version": "Sürüm {version}",
 	"workflows.default_badge": "Varsayılan",
 	"workflows.set_default": "Varsayılan yap",

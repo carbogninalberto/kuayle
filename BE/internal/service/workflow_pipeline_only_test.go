@@ -18,10 +18,15 @@ func TestWorkflowsArePipelinesOnly(t *testing.T) {
 
 	_, err := f.workflows.Create(f.ctx, f.ws, WorkflowRequest{Name: "Graph", Graph: oneStepGraph(t, profile.ID)})
 	require.ErrorIs(t, err, ErrGraphWorkflowsRemoved)
+	before, err := f.repo.Profiles(f.ctx, f.ws)
+	require.NoError(t, err)
 	for _, template := range []string{"review_loop", "full_cycle", domain.StandardWorkflowID} {
 		_, err = f.workflows.Create(f.ctx, f.ws, WorkflowRequest{Name: "From " + template, Template: template})
 		require.ErrorIs(t, err, ErrGraphWorkflowsRemoved, template)
 	}
+	after, err := f.repo.Profiles(f.ctx, f.ws)
+	require.NoError(t, err)
+	require.Len(t, after, len(before), "a refused template changes nothing")
 	_, err = f.workflows.Save(f.ctx, f.ws, domain.StandardWorkflowID, WorkflowRequest{Graph: oneStepGraph(t, profile.ID)})
 	require.ErrorIs(t, err, ErrGraphWorkflowsRemoved, "Standard is the built-in flow, not an editable graph")
 	_, err = f.workflows.Duplicate(f.ctx, f.ws, domain.StandardWorkflowID, "")

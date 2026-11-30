@@ -3813,6 +3813,7 @@
 	"workflows.created": "Arbetsflödet skapades",
 	"workflows.builtin": "Inbyggt",
 	"workflows.read_only": "Skrivskyddat",
+	"workflows.graph_removed": "Detta var ett graf-arbetsflöde. Graf-arbetsflöden har tagits bort, så det kan inte längre starta en uppgift; skapa om det som en pipeline.",
 	"workflows.version": "Version {version}",
 	"workflows.default_badge": "Standard",
 	"workflows.set_default": "Ange som standard",

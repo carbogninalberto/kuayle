@@ -2553,7 +2553,15 @@ their versions and the scope defaults that chose them (those scopes run
 Standard), cleared the graph from automations (they follow the scope default),
 and detached the tasks that ran a graph: they keep their state and step
 history, and one still in progress continues on the Standard flow (a running
-attempt finishes and is published; `awaiting_review` waits for a person). The
+attempt finishes and is published; `awaiting_review` waits for a person). A
+graph task its creator paused stays stopped: a pause cannot be resumed on the
+Standard flow, so a paused queued, disk-waiting or blocked task is `blocked`
+with a reason asking for a retry, and a pause still stopping its agent ends
+`blocked` the same way once the cleanup finishes; a pending pause request is
+dropped. A workflow saved as a pipeline and later as a graph keeps its
+pipeline versions (tasks may run them) but is archived, its defaults removed
+and its automations cleared; an automation pinned to a graph version of a
+workflow whose latest version is a pipeline follows the latest version. The
 rollback keeps the data as it is. The graph runner below stays in the code
 until its removal and applies to no task; the bullets on stage assistants,
 the graph, its budget and the runner describe that engine.

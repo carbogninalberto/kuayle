@@ -3813,6 +3813,7 @@
 	"workflows.created": "워크플로를 만들었습니다",
 	"workflows.builtin": "기본 제공",
 	"workflows.read_only": "읽기 전용",
+	"workflows.graph_removed": "그래프 워크플로였습니다. 그래프 워크플로가 제거되어 더 이상 작업을 시작할 수 없습니다. 파이프라인으로 다시 만드세요.",
 	"workflows.version": "버전 {version}",
 	"workflows.default_badge": "기본",
 	"workflows.set_default": "기본값으로 설정",

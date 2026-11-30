@@ -3813,6 +3813,7 @@
 	"workflows.created": "Flux de lucru creat",
 	"workflows.builtin": "Integrat",
 	"workflows.read_only": "Doar citire",
+	"workflows.graph_removed": "Acesta era un flux de lucru de tip graf. Fluxurile de tip graf au fost eliminate, deci nu mai poate porni o sarcină; recreează-l ca pipeline.",
 	"workflows.version": "Versiunea {version}",
 	"workflows.default_badge": "Implicit",
 	"workflows.set_default": "Setează ca implicit",

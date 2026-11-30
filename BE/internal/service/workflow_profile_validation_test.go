@@ -326,6 +326,10 @@ func TestDelegationFailureKeepsTheGenericSentenceAsAFallback(t *testing.T) {
 	message, permanent := delegationFailure(ErrInvalidMachineInput)
 	require.True(t, permanent)
 	require.Equal(t, "The coding task request was rejected", message)
+	// A graph workflow can never start a task again: no retry.
+	message, permanent = delegationFailure(ErrGraphWorkflowsRemoved)
+	require.True(t, permanent)
+	require.Contains(t, message, "graph workflow")
 
 	service := &DevMachineService{store: modelServerStore{}}
 	message, permanent = delegationFailure(service.validateAgentModel(context.Background(), uuid.New(), "qwen-code", nil, "gpt-5", ""))

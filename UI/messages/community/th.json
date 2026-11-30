@@ -3813,6 +3813,7 @@
 	"workflows.created": "สร้างเวิร์กโฟลว์แล้ว",
 	"workflows.builtin": "ในตัว",
 	"workflows.read_only": "อ่านอย่างเดียว",
+	"workflows.graph_removed": "นี่คือเวิร์กโฟลว์แบบกราฟ เวิร์กโฟลว์แบบกราฟถูกนำออกแล้ว จึงไม่สามารถเริ่มงานได้อีก โปรดสร้างใหม่เป็นไปป์ไลน์",
 	"workflows.version": "เวอร์ชัน {version}",
 	"workflows.default_badge": "ค่าเริ่มต้น",
 	"workflows.set_default": "ตั้งเป็นค่าเริ่มต้น",

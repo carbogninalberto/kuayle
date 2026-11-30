@@ -77,11 +77,13 @@
 	<div class="h-full min-h-0">
 		<PipelineView name={detail.name} {pipeline} {profiles} backHref="/{slug}/settings/workflows" />
 	</div>
-{:else}
-	<!-- The built-in Standard flow; graph workflows were removed, so nothing else lands here. -->
+{:else if detail.builtin}
 	<div class="h-full min-h-0">
 		<StandardWorkflowView description={detail.description} backHref="/{slug}/settings/workflows" />
 	</div>
+{:else}
+	<!-- A graph workflow an earlier release saved: graphs were removed, so it can start nothing. -->
+	<div class="p-6"><ErrorState message={m['workflows.graph_removed']()} /></div>
 {/if}
 
 <PageTitle parts={[title, m['workflows.title'](), m['settings.title']()]} />

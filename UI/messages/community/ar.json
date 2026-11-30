@@ -3813,6 +3813,7 @@
 	"workflows.created": "تم إنشاء سير العمل",
 	"workflows.builtin": "مضمّن",
 	"workflows.read_only": "للقراءة فقط",
+	"workflows.graph_removed": "كان هذا سير عمل رسوميًا. أُزيلت مسارات العمل الرسومية، لذا لم يعد بإمكانه بدء مهمة؛ أعد إنشاءه كخط معالجة.",
 	"workflows.version": "الإصدار {version}",
 	"workflows.default_badge": "افتراضي",
 	"workflows.set_default": "تعيين كافتراضي",

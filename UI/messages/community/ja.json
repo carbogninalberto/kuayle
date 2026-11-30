@@ -3813,6 +3813,7 @@
 	"workflows.created": "ワークフローを作成しました",
 	"workflows.builtin": "組み込み",
 	"workflows.read_only": "読み取り専用",
+	"workflows.graph_removed": "これはグラフワークフローでした。グラフワークフローは削除されたため、タスクを開始できません。パイプラインとして作り直してください。",
 	"workflows.version": "バージョン {version}",
 	"workflows.default_badge": "デフォルト",
 	"workflows.set_default": "デフォルトに設定",

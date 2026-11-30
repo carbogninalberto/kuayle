@@ -335,10 +335,10 @@ func (s *WorkflowService) Get(ctx context.Context, ws uuid.UUID, id string) (*Wo
 }
 
 // WorkflowRequest creates or saves a workflow. Template names a built-in
-// starting point instead of a graph: "review_loop", "full_cycle" or
-// "standard", or, while pipelines are on, their pipeline versions
-// ("review_loop_pipeline", "full_cycle_pipeline", "standard_pipeline") or
-// the pipeline "team".
+// pipeline to start from instead of a graph, while pipelines are on:
+// "review_loop_pipeline", "full_cycle_pipeline", "standard_pipeline" or
+// "team". The graph templates ("review_loop", "full_cycle", "standard") are
+// refused, as graphs were removed.
 type WorkflowRequest struct {
 	Name            string          `json:"name"`
 	Description     string          `json:"description"`
@@ -463,7 +463,15 @@ func (s *WorkflowService) Create(ctx context.Context, ws uuid.UUID, in WorkflowR
 	graph := in.Graph
 	if in.Template != "" {
 		pipeline := in.Template == "team" || strings.HasSuffix(in.Template, pipelineTemplateSuffix)
-		if pipeline && !s.tasks.PipelinesEnabled() {
+		if !pipeline {
+			// Refused before the built-in profiles are ensured, so a refused
+			// request changes nothing.
+			if _, ok := graphTemplate(in.Template, uuid.Nil, uuid.Nil); ok {
+				return nil, ErrGraphWorkflowsRemoved
+			}
+			return nil, &ErrInvalidWorkflowInput{"unknown template"}
+		}
+		if !s.tasks.PipelinesEnabled() {
 			return nil, ErrPipelinesDisabled
 		}
 		implementer, reviewer, err := s.builtinProfileIDs(ctx, ws)
@@ -474,7 +482,7 @@ func (s *WorkflowService) Create(ctx context.Context, ws uuid.UUID, in WorkflowR
 		switch {
 		case in.Template == "team":
 			template = domain.TeamPipeline(implementer, reviewer)
-		case pipeline:
+		default:
 			profiles, err := s.repo.ActiveProfiles(ctx, ws)
 			if err != nil {
 				return nil, err
@@ -482,12 +490,6 @@ func (s *WorkflowService) Create(ctx context.Context, ws uuid.UUID, in WorkflowR
 			if template, err = pipelineTemplate(in.Template, implementer, reviewer, profiles); err != nil {
 				return nil, err
 			}
-		default:
-			g, ok := graphTemplate(in.Template, implementer, reviewer)
-			if !ok {
-				return nil, &ErrInvalidWorkflowInput{"unknown template"}
-			}
-			template = g
 		}
 		if graph, err = json.Marshal(template); err != nil {
 			return nil, err
@@ -594,8 +596,8 @@ func (s *WorkflowService) Archive(ctx context.Context, ws uuid.UUID, id string) 
 	return s.repo.ArchiveWorkflow(ctx, ws, workflowID, actor)
 }
 
-// Delete removes a workflow for good. Deleting "standard" discards the
-// workspace's edits and restores the built-in Standard workflow.
+// Delete removes a workflow for good. The built-in Standard workflow cannot
+// be deleted.
 func (s *WorkflowService) Delete(ctx context.Context, ws uuid.UUID, id string) error {
 	actor, _, err := s.access(ctx, ws)
 	if err != nil {

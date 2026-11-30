@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow creado",
 	"workflows.builtin": "Integrado",
 	"workflows.read_only": "Solo lectura",
+	"workflows.graph_removed": "Este era un flujo de trabajo de grafo. Los flujos de grafo se eliminaron, así que ya no puede iniciar tareas; vuelve a crearlo como pipeline.",
 	"workflows.version": "Versión {version}",
 	"workflows.default_badge": "Predeterminado",
 	"workflows.set_default": "Establecer como predeterminado",

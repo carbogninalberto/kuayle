@@ -3813,6 +3813,7 @@
 	"workflows.created": "工作流已创建",
 	"workflows.builtin": "内置",
 	"workflows.read_only": "只读",
+	"workflows.graph_removed": "这是一个图工作流。图工作流已被移除，因此它无法再启动任务；请将其重新创建为流水线。",
 	"workflows.version": "版本 {version}",
 	"workflows.default_badge": "默认",
 	"workflows.set_default": "设为默认",

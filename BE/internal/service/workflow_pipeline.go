@@ -36,8 +36,9 @@ func (s *AgentTaskService) PipelinesEnabled() bool {
 	return s != nil && s.pipelines != nil && s.pipelines()
 }
 
-// pipelineRefusal says why raw, when it is a pipeline, cannot be saved or
-// start a task; nil for a graph.
+// pipelineRefusal says why raw cannot be saved or start a task: it is a
+// graph, which was removed, or a pipeline while pipelines are off; nil for a
+// pipeline that can.
 func (s *AgentTaskService) pipelineRefusal(raw []byte) error {
 	if domain.WorkflowKind(raw) != domain.WorkflowKindPipeline {
 		return ErrGraphWorkflowsRemoved
@@ -64,8 +65,14 @@ func (s *AgentTaskService) startablePipeline(ctx context.Context, ws uuid.UUID, 
 	if len(domain.ValidatePipeline(*pipeline, profiles)) > 0 {
 		return nil, domain.AgentProfile{}, ErrWorkflowUnusable
 	}
+	checked := map[uuid.UUID]bool{}
 	for _, member := range pipeline.Members() {
 		profile := profiles[member.ProfileID]
+		// A profile several roles share is checked once.
+		if checked[profile.ID] {
+			continue
+		}
+		checked[profile.ID] = true
 		if err = s.profilePolicy(ctx, ws, profile); err != nil {
 			// Name the workflow, role and profile, as a graph step did.
 			return nil, domain.AgentProfile{}, s.stepError(ctx, ws, version, domain.WorkflowNode{Label: member.Role}, profile, err)

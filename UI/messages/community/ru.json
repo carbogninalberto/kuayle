@@ -3813,6 +3813,7 @@
 	"workflows.created": "Процесс создан",
 	"workflows.builtin": "Встроенный",
 	"workflows.read_only": "Только чтение",
+	"workflows.graph_removed": "Это был графовый рабочий процесс. Графовые процессы удалены, поэтому он больше не может запускать задачи; создайте его заново как конвейер.",
 	"workflows.version": "Версия {version}",
 	"workflows.default_badge": "По умолчанию",
 	"workflows.set_default": "Сделать по умолчанию",

@@ -3813,6 +3813,7 @@
 	"workflows.created": "Työnkulku luotu",
 	"workflows.builtin": "Sisäänrakennettu",
 	"workflows.read_only": "Vain luku",
+	"workflows.graph_removed": "Tämä oli graafityönkulku. Graafityönkulut poistettiin, joten se ei voi enää käynnistää tehtävää; luo se uudelleen putkena.",
 	"workflows.version": "Versio {version}",
 	"workflows.default_badge": "Oletus",
 	"workflows.set_default": "Aseta oletukseksi",

@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow gemaakt",
 	"workflows.builtin": "Ingebouwd",
 	"workflows.read_only": "Alleen lezen",
+	"workflows.graph_removed": "Dit was een graafworkflow. Graafworkflows zijn verwijderd, dus deze kan geen taak meer starten; maak hem opnieuw als pipeline.",
 	"workflows.version": "Versie {version}",
 	"workflows.default_badge": "Standaard",
 	"workflows.set_default": "Als standaard instellen",

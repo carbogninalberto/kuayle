@@ -3813,6 +3813,7 @@
 	"workflows.created": "Η ροή εργασίας δημιουργήθηκε",
 	"workflows.builtin": "Ενσωματωμένη",
 	"workflows.read_only": "Μόνο ανάγνωση",
+	"workflows.graph_removed": "Αυτή ήταν μια ροή εργασίας γράφου. Οι ροές γράφου αφαιρέθηκαν, οπότε δεν μπορεί πλέον να ξεκινήσει εργασία· δημιουργήστε την ξανά ως pipeline.",
 	"workflows.version": "Έκδοση {version}",
 	"workflows.default_badge": "Προεπιλογή",
 	"workflows.set_default": "Ορισμός ως προεπιλογής",

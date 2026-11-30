@@ -3813,6 +3813,7 @@
 	"workflows.created": "گردش‌کار ایجاد شد",
 	"workflows.builtin": "داخلی",
 	"workflows.read_only": "فقط خواندنی",
+	"workflows.graph_removed": "این یک گردش‌کار گرافی بود. گردش‌کارهای گرافی حذف شده‌اند، بنابراین دیگر نمی‌تواند کاری را شروع کند؛ آن را به‌صورت پایپ‌لاین دوباره بسازید.",
 	"workflows.version": "نسخه {version}",
 	"workflows.default_badge": "پیش‌فرض",
 	"workflows.set_default": "تنظیم به‌عنوان پیش‌فرض",

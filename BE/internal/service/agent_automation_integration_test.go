@@ -205,7 +205,12 @@ func TestAutomationRunsAPipelineOnlyWhilePipelinesAreOn(t *testing.T) {
 	require.NoError(t, f.db.Get(&rules, `SELECT count(*) FROM agent_automations WHERE workspace_id=$1`, f.ws))
 	require.Zero(t, rules)
 
+	// A graph an earlier release saved is refused with pipelines on too.
+	legacy, err := definitions.CreateWorkflow(f.ctx, f.ws, f.user, "Legacy", "", oneStepGraph(t, implementer), "created")
+	require.NoError(t, err)
 	taskSvc.SetPipelines(true)
+	_, err = svc.Create(f.ctx, f.ws, f.user, AutomationInput{TeamID: team, StatusID: &status, Name: "Graph", Instructions: "Fix the issue", WorkflowID: &legacy.ID})
+	require.ErrorIs(t, err, ErrGraphWorkflowsRemoved)
 	rule, err := svc.Create(f.ctx, f.ws, f.user, input)
 	require.NoError(t, err)
 	require.Equal(t, 1, *rule.PinnedVersion)

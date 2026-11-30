@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow oprettet",
 	"workflows.builtin": "Indbygget",
 	"workflows.read_only": "Skrivebeskyttet",
+	"workflows.graph_removed": "Dette var et graf-workflow. Graf-workflows er fjernet, så det kan ikke længere starte en opgave; genopret det som en pipeline.",
 	"workflows.version": "Version {version}",
 	"workflows.default_badge": "Standard",
 	"workflows.set_default": "Angiv som standard",

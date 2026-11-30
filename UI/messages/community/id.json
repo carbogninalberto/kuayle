@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow dibuat",
 	"workflows.builtin": "Bawaan",
 	"workflows.read_only": "Hanya baca",
+	"workflows.graph_removed": "Ini adalah alur kerja graf. Alur kerja graf telah dihapus, jadi tidak dapat lagi memulai tugas; buat ulang sebagai pipeline.",
 	"workflows.version": "Versi {version}",
 	"workflows.default_badge": "Default",
 	"workflows.set_default": "Jadikan default",

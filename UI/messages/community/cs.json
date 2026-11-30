@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow vytvořeno",
 	"workflows.builtin": "Vestavěné",
 	"workflows.read_only": "Jen pro čtení",
+	"workflows.graph_removed": "Toto byl grafový workflow. Grafové workflow byly odstraněny, takže už nemůže spustit úlohu; vytvořte jej znovu jako pipeline.",
 	"workflows.version": "Verze {version}",
 	"workflows.default_badge": "Výchozí",
 	"workflows.set_default": "Nastavit jako výchozí",

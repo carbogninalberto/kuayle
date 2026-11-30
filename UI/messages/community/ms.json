@@ -3813,6 +3813,7 @@
 	"workflows.created": "Aliran kerja dicipta",
 	"workflows.builtin": "Terbina dalam",
 	"workflows.read_only": "Baca sahaja",
+	"workflows.graph_removed": "Ini ialah aliran kerja graf. Aliran kerja graf telah dibuang, jadi ia tidak lagi boleh memulakan tugas; cipta semula sebagai pipeline.",
 	"workflows.version": "Versi {version}",
 	"workflows.default_badge": "Lalai",
 	"workflows.set_default": "Tetapkan sebagai lalai",

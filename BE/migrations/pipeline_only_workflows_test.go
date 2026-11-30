@@ -15,8 +15,10 @@ import (
 // Migration 216 removes graph workflows and keeps pipelines. A task that ran
 // a graph keeps its state and history but no longer names the version; one
 // still in progress has its workflow cursor cleared, so it continues on the
-// Standard flow. Automations and scope defaults that chose a graph fall back
-// to the default; pipeline workflows, defaults and tasks are untouched.
+// Standard flow, and one its creator paused stays stopped until a retry.
+// Automations and scope defaults that chose a graph fall back to the default;
+// a workflow whose latest version is a graph is archived; pipeline
+// workflows, defaults and tasks are untouched.
 func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
@@ -58,7 +60,15 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 	workflow(graph, graphV1, "Review loop", `{"nodes":[],"edges":[]}`, nil)
 	workflow(standardCopy, standardV1, "Standard", `{"kind":"graph","nodes":[],"edges":[]}`, &standard)
 	workflow(pipeline, pipelineV1, "Team", `{"kind":"pipeline","phases":[],"roster":[]}`, nil)
+	// Saved as a pipeline, then as a graph; and the other way round.
+	mixed, turned := uuid.New(), uuid.New()
+	turnedGraph := uuid.New()
+	exec(`INSERT INTO workflows (id,workspace_id,name,latest_version,created_by) VALUES ($1,$3,'Mixed',2,$4),($2,$3,'Turned pipeline',2,$4)`, mixed, turned, ws, user)
+	exec(`INSERT INTO workflow_versions (id,workflow_id,workspace_id,version,graph) VALUES
+		(gen_random_uuid(),$1,$3,1,'{"kind":"pipeline","phases":[],"roster":[]}'),(gen_random_uuid(),$1,$3,2,'{"nodes":[],"edges":[]}'),
+		($4,$2,$3,1,'{"nodes":[],"edges":[]}'),(gen_random_uuid(),$2,$3,2,'{"kind":"pipeline","phases":[],"roster":[]}')`, mixed, turned, ws, turnedGraph)
 	exec(`INSERT INTO workflow_defaults (workspace_id,scope,scope_id,workflow_id) VALUES ($1,'workspace',$1,$2)`, ws, graph)
+	exec(`INSERT INTO workflow_defaults (workspace_id,scope,scope_id,workflow_id) VALUES ($1,'team',$2,$3)`, ws, team, mixed)
 	exec(`INSERT INTO workflow_defaults (workspace_id,scope,scope_id,workflow_id) VALUES ($1,'project',$2,$3)`, ws, project, pipeline)
 	graphAutomation, pipelineAutomation := uuid.New(), uuid.New()
 	automation := func(id, workflowID uuid.UUID) {
@@ -68,6 +78,9 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 	}
 	automation(graphAutomation, graph)
 	automation(pipelineAutomation, pipeline)
+	mixedAutomation, turnedAutomation := uuid.New(), uuid.New()
+	automation(mixedAutomation, mixed)
+	automation(turnedAutomation, turned)
 
 	running, finished, onPipeline := uuid.New(), uuid.New(), uuid.New()
 	task := func(id uuid.UUID, state string, version uuid.UUID, isPipeline bool, status string) {
@@ -81,6 +94,10 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 	task(running, "awaiting_review", graphV1, false, "waiting")
 	task(finished, "completed", standardV1, false, "done")
 	task(onPipeline, "awaiting_review", pipelineV1, true, "waiting")
+	pausedQueued, pausedStopping := uuid.New(), uuid.New()
+	task(pausedQueued, "queued", graphV1, false, "running")
+	task(pausedStopping, "cancelling", graphV1, false, "running")
+	exec(`UPDATE agent_tasks SET workflow_paused_at=now() WHERE id IN ($1,$2)`, pausedQueued, pausedStopping)
 
 	require.NoError(t, m.Migrate(216))
 
@@ -93,10 +110,20 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 		workflows = append(workflows, n)
 	}
 	require.NoError(t, rows.Close())
-	require.Equal(t, []string{"Team"}, workflows, "graphs and the edited Standard copy are removed; the pipeline stays")
+	require.Equal(t, []string{"Mixed", "Team", "Turned pipeline"}, workflows, "graphs and the edited Standard copy are removed; the pipelines stay")
 	var versions int
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM workflow_versions WHERE workspace_id=$1`, ws).Scan(&versions))
-	require.Equal(t, 1, versions)
+	require.Equal(t, 5, versions)
+	var archived []string
+	rows, err = db.Query(`SELECT name FROM workflows WHERE workspace_id=$1 AND archived_at IS NOT NULL`, ws)
+	require.NoError(t, err)
+	for rows.Next() {
+		var n string
+		require.NoError(t, rows.Scan(&n))
+		archived = append(archived, n)
+	}
+	require.NoError(t, rows.Close())
+	require.Equal(t, []string{"Mixed"}, archived, "a workflow whose latest version is a graph can start nothing")
 
 	var defaults []string
 	rows, err = db.Query(`SELECT scope FROM workflow_defaults WHERE workspace_id=$1 ORDER BY scope`, ws)
@@ -107,7 +134,7 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 		defaults = append(defaults, scope)
 	}
 	require.NoError(t, rows.Close())
-	require.Equal(t, []string{"project"}, defaults, "the workspace falls back to Standard; the pipeline default stays")
+	require.Equal(t, []string{"project"}, defaults, "the workspace and team fall back to Standard; the pipeline default stays")
 
 	var workflowID sql.NullString
 	var pinned sql.NullInt64
@@ -117,6 +144,11 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT workflow_id, pinned_version FROM agent_automations WHERE id=$1`, pipelineAutomation).Scan(&workflowID, &pinned))
 	require.Equal(t, pipeline.String(), workflowID.String)
 	require.Equal(t, int64(1), pinned.Int64)
+	require.NoError(t, db.QueryRow(`SELECT workflow_id, pinned_version FROM agent_automations WHERE id=$1`, mixedAutomation).Scan(&workflowID, &pinned))
+	require.False(t, workflowID.Valid, "an archived workflow starts nothing")
+	require.NoError(t, db.QueryRow(`SELECT workflow_id, pinned_version FROM agent_automations WHERE id=$1`, turnedAutomation).Scan(&workflowID, &pinned))
+	require.Equal(t, turned.String(), workflowID.String)
+	require.False(t, pinned.Valid, "pinned to a graph version, it follows the latest pipeline")
 
 	type taskRow struct {
 		state                 string
@@ -148,6 +180,19 @@ func TestPipelineOnlyWorkflowsMigrationRemovesGraphs(t *testing.T) {
 	require.Equal(t, "review", kept.node.String)
 	require.Equal(t, "waiting", kept.status.String)
 	require.Equal(t, 3, kept.iterations)
+
+	var reason string
+	var paused bool
+	require.NoError(t, db.QueryRow(`SELECT state, reason, workflow_paused_at IS NOT NULL FROM agent_tasks WHERE id=$1`, pausedQueued).Scan(&kept.state, &reason, &paused))
+	require.Equal(t, "blocked", kept.state, "a paused task is not picked up again")
+	require.Contains(t, reason, "Retry")
+	require.False(t, paused, "a pause on the Standard flow cannot be resumed; a retry continues it")
+	var transitions int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM agent_task_transitions WHERE task_id=$1 AND from_state='queued' AND to_state='blocked'`, pausedQueued).Scan(&transitions))
+	require.Equal(t, 1, transitions)
+	require.NoError(t, db.QueryRow(`SELECT state, workflow_paused_at IS NOT NULL FROM agent_tasks WHERE id=$1`, pausedStopping).Scan(&kept.state, &paused))
+	require.Equal(t, "cancelling", kept.state)
+	require.True(t, paused, "the pause stopping its agent keeps its mark, so the cleanup ends blocked")
 
 	require.NoError(t, m.Migrate(215), "rolling back keeps the data as it is")
 	require.NoError(t, m.Migrate(216))

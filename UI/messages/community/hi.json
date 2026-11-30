@@ -3813,6 +3813,7 @@
 	"workflows.created": "वर्कफ़्लो बनाया गया",
 	"workflows.builtin": "बिल्ट-इन",
 	"workflows.read_only": "केवल पढ़ने योग्य",
+	"workflows.graph_removed": "यह एक ग्राफ़ वर्कफ़्लो था। ग्राफ़ वर्कफ़्लो हटा दिए गए हैं, इसलिए यह अब कोई कार्य शुरू नहीं कर सकता; इसे पाइपलाइन के रूप में फिर से बनाएँ।",
 	"workflows.version": "संस्करण {version}",
 	"workflows.default_badge": "डिफ़ॉल्ट",
 	"workflows.set_default": "डिफ़ॉल्ट बनाएँ",

@@ -3813,6 +3813,7 @@
 	"workflows.created": "Đã tạo quy trình",
 	"workflows.builtin": "Tích hợp sẵn",
 	"workflows.read_only": "Chỉ đọc",
+	"workflows.graph_removed": "Đây là một quy trình dạng đồ thị. Quy trình dạng đồ thị đã bị gỡ bỏ nên không thể bắt đầu tác vụ nữa; hãy tạo lại dưới dạng pipeline.",
 	"workflows.version": "Phiên bản {version}",
 	"workflows.default_badge": "Mặc định",
 	"workflows.set_default": "Đặt làm mặc định",

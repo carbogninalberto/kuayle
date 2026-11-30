@@ -3813,6 +3813,7 @@
 	"workflows.created": "Munkafolyamat létrehozva",
 	"workflows.builtin": "Beépített",
 	"workflows.read_only": "Csak olvasható",
+	"workflows.graph_removed": "Ez egy gráf munkafolyamat volt. A gráf munkafolyamatokat eltávolítottuk, így már nem indíthat feladatot; hozza létre újra pipeline-ként.",
 	"workflows.version": "{version}. verzió",
 	"workflows.default_badge": "Alapértelmezett",
 	"workflows.set_default": "Beállítás alapértelmezettként",

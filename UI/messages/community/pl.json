@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow utworzony",
 	"workflows.builtin": "Wbudowany",
 	"workflows.read_only": "Tylko do odczytu",
+	"workflows.graph_removed": "To był przepływ pracy w formie grafu. Przepływy grafowe zostały usunięte, więc nie może już uruchomić zadania; utwórz go ponownie jako pipeline.",
 	"workflows.version": "Wersja {version}",
 	"workflows.default_badge": "Domyślny",
 	"workflows.set_default": "Ustaw jako domyślny",

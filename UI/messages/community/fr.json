@@ -3813,6 +3813,7 @@
 	"workflows.created": "Workflow créé",
 	"workflows.builtin": "Intégré",
 	"workflows.read_only": "Lecture seule",
+	"workflows.graph_removed": "C'était un workflow en graphe. Les workflows en graphe ont été supprimés : il ne peut plus lancer de tâche ; recréez-le sous forme de pipeline.",
 	"workflows.version": "Version {version}",
 	"workflows.default_badge": "Par défaut",
 	"workflows.set_default": "Définir par défaut",

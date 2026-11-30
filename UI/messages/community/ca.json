@@ -3813,6 +3813,7 @@
 	"workflows.created": "S'ha creat el flux de treball",
 	"workflows.builtin": "Integrat",
 	"workflows.read_only": "Només lectura",
+	"workflows.graph_removed": "Aquest era un flux de treball de graf. Els fluxos de graf s'han eliminat, de manera que ja no pot iniciar cap tasca; torna'l a crear com a pipeline.",
 	"workflows.version": "Versió {version}",
 	"workflows.default_badge": "Per defecte",
 	"workflows.set_default": "Defineix com a per defecte",

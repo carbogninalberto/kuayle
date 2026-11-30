@@ -3813,6 +3813,7 @@
 	"workflows.created": "工作流程已建立",
 	"workflows.builtin": "內建",
 	"workflows.read_only": "唯讀",
+	"workflows.graph_removed": "這是一個圖工作流程。圖工作流程已被移除，因此它無法再啟動任務；請將其重新建立為管線。",
 	"workflows.version": "版本 {version}",
 	"workflows.default_badge": "預設",
 	"workflows.set_default": "設為預設",
