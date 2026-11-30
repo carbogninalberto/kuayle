@@ -5,7 +5,7 @@
  */
 import type { Mark } from './competitor-types.ts';
 
-export const KUAYLE_FACTS_SOURCE = 'SSO and SCIM were checked against Kuayle v0.2.46. Other Kuayle comparisons use v0.2.23.';
+export const KUAYLE_FACTS_SOURCE = 'SSO and SCIM were checked against Kuayle v0.4.4. Other Kuayle comparisons use v0.2.23.';
 
 export interface KuayleFact {
 	mark: Mark;
@@ -64,7 +64,7 @@ export const KUAYLE = {
 	},
 	access: {
 		mark: 'yes',
-		text: 'Public and private teams, workspace roles (owner, admin, member, guest), multiple workspaces per instance.'
+		text: 'Public and private teams, workspace roles (owner, admin, member, guest) plus custom roles with permission codes and per-team overrides, multiple workspaces per instance.'
 	},
 	customFields: { mark: 'no', text: 'No custom fields, estimates or time tracking.' }
 } as const satisfies Record<string, KuayleFact>;
@@ -128,10 +128,10 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 		blurb: 'Decide who sees what.',
 		items: [
 			{ label: 'Private teams', href: '/features/teams-and-access-control' },
-			{ label: 'OIDC or SAML single sign-on' },
-			{ label: 'SCIM user and group provisioning' },
+			{ label: 'OIDC or SAML single sign-on', href: '/features/sso-and-scim' },
+			{ label: 'SCIM user and group provisioning', href: '/features/sso-and-scim' },
 			{ label: 'Workspace roles', href: '/features/teams-and-access-control' },
-			{ label: 'Multiple workspaces' },
+			{ label: 'Multiple workspaces', href: '/features/sso-and-scim' },
 			{ label: 'Workspace export and import', href: '/self-hosting/workspace-transfer' }
 		]
 	},
