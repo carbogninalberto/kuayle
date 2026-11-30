@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,6 +19,7 @@ import (
 	"github.com/kuayle/kuayle-backend/internal/machine"
 	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/kuayle/kuayle-backend/internal/systemdslice"
+	"github.com/kuayle/kuayle-backend/internal/worker"
 	cryptoutil "github.com/kuayle/kuayle-backend/pkg/crypto"
 	githubclient "github.com/kuayle/kuayle-backend/pkg/github"
 	"github.com/kuayle/kuayle-backend/pkg/storage"
@@ -142,6 +144,20 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if addr := os.Getenv("KUAYLE_WORKER_CONTROL_ADDR"); addr != "" {
+		authority, err := worker.NewAuthority(cryptoutil.DeriveKey(configValue.DevMachine.EncryptionKey))
+		if err != nil {
+			log.Fatal(err)
+		}
+		control := &http.Server{Addr: addr, TLSConfig: authority.TLSConfig(), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10, Handler: worker.NewServer(repository.NewWorkerRepository(database), authority, manager, runtime.WorkerPolicy(), configValue.DevMachine.HeadlessImage, configValue.DevMachine.EgressImage, configValue.DevMachine.DockerImage).Handler(), BaseContext: func(net.Listener) context.Context { return ctx }}
+		go func() {
+			if err := control.ListenAndServeTLS(os.Getenv("KUAYLE_WORKER_TLS_CERT"), os.Getenv("KUAYLE_WORKER_TLS_KEY")); err != nil && err != http.ErrServerClosed {
+				log.WithError(err).Error("worker control listener failed")
+				stop()
+			}
+		}()
+		defer control.Close()
+	}
 	server := metricsServer(manager, database)
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

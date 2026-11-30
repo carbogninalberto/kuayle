@@ -74,6 +74,12 @@ func (m *Manager) runManualCheck(ctx context.Context, machine *domain.DevMachine
 		return m.store.CreateManualCheckOutput(writeCtx, *op, &domain.DevMachineLogChunk{WorkspaceID: machine.WorkspaceID, MachineID: machine.ID, AgentRunID: &run.ID, ServiceID: &step.ID, Stream: stream, Sequence: sequence, SourceKey: source, Content: content, Truncated: truncated})
 	})
 	observer := &AgentObserver{Authorize: func() error { _, err := m.store.GetManualCheck(runCtx, *op); return err }, Started: func(id string) error { return m.store.StartManualCheck(runCtx, *op, id) }, Output: output.WriteDocker, Detach: m.detach}
+	observer.FlushOutput = func(final bool) error {
+		if final {
+			return output.Finish()
+		}
+		return nil
+	}
 	if m.shuttingDown() {
 		return errManagerShutdown
 	}

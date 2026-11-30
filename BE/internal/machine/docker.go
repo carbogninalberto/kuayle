@@ -79,6 +79,7 @@ fi
 exec "$@"`
 
 type DockerConfig struct {
+	Worker                 bool // isolated remote executor, without a gateway until relay routing is enabled
 	Host                   string
 	GatewayContainerName   string
 	SeccompProfile         string
@@ -245,6 +246,9 @@ func (r *DockerRuntime) Inspect(ctx context.Context, machine *domain.DevMachine,
 	result := RuntimeInspection{NetworkName: networkName, VolumeName: volumeName, Services: make(map[string]RuntimeServiceInspection, len(services))}
 	networkInspection, err := r.client.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{})
 	if err == nil {
+		if r.config.Worker && (!networkInspection.Network.Internal || !r.resourceOwned(networkInspection.Network.Labels, machine)) {
+			return RuntimeInspection{}, fmt.Errorf("worker network ownership or isolation mismatch")
+		}
 		result.NetworkExists = true
 		if r.config.GatewayContainerName != "" {
 			if gateway, gatewayErr := r.client.ContainerInspect(ctx, r.config.GatewayContainerName, client.ContainerInspectOptions{}); gatewayErr == nil {
@@ -273,6 +277,9 @@ func (r *DockerRuntime) Inspect(ctx context.Context, machine *domain.DevMachine,
 		if inspectErr != nil {
 			return RuntimeInspection{}, inspectErr
 		}
+		if r.config.Worker && (inspection.Container.Config == nil || !r.resourceOwned(inspection.Container.Config.Labels, machine) || inspection.Container.Config.Labels["com.kuayle.service"] != service.ServiceType) {
+			return RuntimeInspection{}, fmt.Errorf("worker service ownership mismatch")
+		}
 		health := string(inspection.Container.State.Status)
 		if inspection.Container.State.Running {
 			health = "healthy"
@@ -290,6 +297,11 @@ func (r *DockerRuntime) Inspect(ctx context.Context, machine *domain.DevMachine,
 }
 
 func (r *DockerRuntime) Spawn(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService, secrets map[string]map[string]string) (string, string, map[string]string, error) {
+	if r.config.Worker {
+		if err := r.verifyWorkerStart(ctx, machine, services); err != nil {
+			return "", "", nil, err
+		}
+	}
 	networkName := "kuayle-machine-" + machine.RoutingKey
 	volumeName := "kuayle-workspace-" + machine.RoutingKey
 	labels := machineLabels(machine)
@@ -302,7 +314,7 @@ func (r *DockerRuntime) Spawn(ctx context.Context, machine *domain.DevMachine, s
 	dockerVolumeCreated := false
 	completed := false
 	defer func() {
-		if completed {
+		if completed || (r.config.Worker && ctx.Err() != nil) {
 			return
 		}
 		cleanup := planSpawnFailureCleanup(createdContainers, createdMachineNetworkConnections, networkCreated, volumeCreated)
@@ -355,13 +367,15 @@ func (r *DockerRuntime) Spawn(ctx context.Context, machine *domain.DevMachine, s
 	if err := r.prepareWorkspaceVolume(ctx, machine, volumeName, initImage); err != nil {
 		return "", "", nil, fmt.Errorf("prepare workspace volume: %w", err)
 	}
-	if r.config.GatewayContainerName == "" {
-		return "", "", nil, fmt.Errorf("gateway container name is required")
-	}
-	if connected, err := r.connectNetwork(ctx, networkName, r.config.GatewayContainerName, &network.EndpointSettings{Aliases: []string{"kuayle-gateway"}}); err != nil {
-		return "", "", nil, fmt.Errorf("attach gateway to machine network: %w", err)
-	} else if connected {
-		createdMachineNetworkConnections["gateway"] = r.config.GatewayContainerName
+	if !r.config.Worker {
+		if r.config.GatewayContainerName == "" {
+			return "", "", nil, fmt.Errorf("gateway container name is required")
+		}
+		if connected, err := r.connectNetwork(ctx, networkName, r.config.GatewayContainerName, &network.EndpointSettings{Aliases: []string{"kuayle-gateway"}}); err != nil {
+			return "", "", nil, fmt.Errorf("attach gateway to machine network: %w", err)
+		} else if connected {
+			createdMachineNetworkConnections["gateway"] = r.config.GatewayContainerName
+		}
 	}
 	if err := r.removeRetiredServiceContainers(ctx, machine); err != nil {
 		return "", "", nil, fmt.Errorf("remove retired services: %w", err)
@@ -474,6 +488,11 @@ func (r *DockerRuntime) prepareWorkspaceVolume(ctx context.Context, machine *dom
 }
 
 func (r *DockerRuntime) Start(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService, secrets map[string]map[string]string) error {
+	if r.config.Worker {
+		if err := r.verifyWorkerStart(ctx, machine, services); err != nil {
+			return err
+		}
+	}
 	if machine.WorkspaceVolumeName == nil || *machine.WorkspaceVolumeName == "" {
 		return fmt.Errorf("machine workspace volume is unavailable: %w", ErrRuntimeIncomplete)
 	}
@@ -501,6 +520,9 @@ func (r *DockerRuntime) Start(ctx context.Context, machine *domain.DevMachine, s
 		}
 		if err != nil {
 			return err
+		}
+		if r.config.Worker && (inspection.Container.Config == nil || !r.resourceOwned(inspection.Container.Config.Labels, machine) || inspection.Container.Config.Labels["com.kuayle.service"] != service.ServiceType) {
+			return fmt.Errorf("worker service ownership mismatch")
 		}
 		if err := r.ensureContainerStarted(ctx, *service.ContainerID, machine.Status, inspection.Container.State.Running, inspection.Container.State.Paused, secrets[service.ServiceKey]); err != nil {
 			return err
@@ -606,6 +628,12 @@ func (r *DockerRuntime) startContainerWithSecrets(ctx context.Context, container
 }
 
 func (r *DockerRuntime) Pause(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService) error {
+	if r.config.Worker {
+		if err := r.verifyWorkerServices(ctx, machine, services); err != nil {
+			return err
+		}
+	}
+
 	for _, containerID := range uniqueContainerIDs(services) {
 		if _, err := r.client.ContainerPause(ctx, containerID, client.ContainerPauseOptions{}); err != nil && !errdefs.IsNotFound(err) && !errdefs.IsConflict(err) {
 			return err
@@ -615,7 +643,13 @@ func (r *DockerRuntime) Pause(ctx context.Context, machine *domain.DevMachine, s
 	return r.pausePreviews(ctx, machine, true)
 }
 
-func (r *DockerRuntime) Stop(ctx context.Context, _ *domain.DevMachine, services []domain.DevMachineService) error {
+func (r *DockerRuntime) Stop(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService) error {
+	if r.config.Worker {
+		if err := r.verifyWorkerServices(ctx, machine, services); err != nil {
+			return err
+		}
+	}
+
 	timeout := 15
 	for _, containerID := range uniqueContainerIDs(services) {
 		if _, err := r.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !errdefs.IsNotFound(err) && !errdefs.IsConflict(err) {
@@ -635,7 +669,7 @@ func (r *DockerRuntime) Teardown(ctx context.Context, machine *domain.DevMachine
 			continue
 		}
 		seen[*service.ContainerID] = true
-		if err := r.removeManagedContainer(ctx, *service.ContainerID, machine.ID); err != nil {
+		if err := r.removeManagedContainer(ctx, *service.ContainerID, machine); err != nil {
 			return err
 		}
 	}
@@ -647,7 +681,7 @@ func (r *DockerRuntime) Teardown(ctx context.Context, machine *domain.DevMachine
 		return err
 	}
 	for _, item := range containers.Items {
-		if item.Labels["com.kuayle.managed"] != "true" || item.Labels["com.kuayle.machine-id"] != machine.ID.String() {
+		if !r.resourceOwned(item.Labels, machine) {
 			return fmt.Errorf("container %s is not owned by machine", item.ID)
 		}
 		if _, err := r.client.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !errdefs.IsNotFound(err) {
@@ -661,15 +695,17 @@ func (r *DockerRuntime) Teardown(ctx context.Context, machine *domain.DevMachine
 		return err
 	}
 	networkName := machineNetworkName(machine)
-	_, _ = r.client.NetworkDisconnect(ctx, networkName, client.NetworkDisconnectOptions{Container: r.config.GatewayContainerName, Force: true})
-	if err := r.removeManagedNetwork(ctx, networkName, machine.ID); err != nil {
+	if !r.config.Worker {
+		_, _ = r.client.NetworkDisconnect(ctx, networkName, client.NetworkDisconnectOptions{Container: r.config.GatewayContainerName, Force: true})
+	}
+	if err := r.removeManagedNetwork(ctx, networkName, machine); err != nil {
 		return err
 	}
 	volumeName := "kuayle-workspace-" + machine.RoutingKey
 	if machine.WorkspaceVolumeName != nil && *machine.WorkspaceVolumeName != "" {
 		volumeName = *machine.WorkspaceVolumeName
 	}
-	if err := r.removeManagedVolume(ctx, volumeName, machine.ID); err != nil {
+	if err := r.removeManagedVolume(ctx, volumeName, machine); err != nil {
 		return err
 	}
 	if err := r.removeDockerVolume(ctx, machine); err != nil {
@@ -686,7 +722,7 @@ func (r *DockerRuntime) Teardown(ctx context.Context, machine *domain.DevMachine
 	return nil
 }
 
-func (r *DockerRuntime) removeManagedContainer(ctx context.Context, containerID string, machineID uuid.UUID) error {
+func (r *DockerRuntime) removeManagedContainer(ctx context.Context, containerID string, machine *domain.DevMachine) error {
 	inspection, err := r.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
 		return nil
@@ -694,7 +730,7 @@ func (r *DockerRuntime) removeManagedContainer(ctx context.Context, containerID 
 	if err != nil {
 		return err
 	}
-	if !ownedByMachine(inspection.Container.Config.Labels, machineID) {
+	if !r.resourceOwned(inspection.Container.Config.Labels, machine) {
 		return fmt.Errorf("container %s is not owned by machine", containerID)
 	}
 	if _, err := r.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !errdefs.IsNotFound(err) {
@@ -703,7 +739,7 @@ func (r *DockerRuntime) removeManagedContainer(ctx context.Context, containerID 
 	return nil
 }
 
-func (r *DockerRuntime) removeManagedNetwork(ctx context.Context, networkName string, machineID uuid.UUID) error {
+func (r *DockerRuntime) removeManagedNetwork(ctx context.Context, networkName string, machine *domain.DevMachine) error {
 	inspection, err := r.client.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{})
 	if errdefs.IsNotFound(err) {
 		return nil
@@ -711,7 +747,7 @@ func (r *DockerRuntime) removeManagedNetwork(ctx context.Context, networkName st
 	if err != nil {
 		return err
 	}
-	if !ownedByMachine(inspection.Network.Labels, machineID) {
+	if !r.resourceOwned(inspection.Network.Labels, machine) {
 		return fmt.Errorf("network %s is not owned by machine", networkName)
 	}
 	if _, err := r.client.NetworkRemove(ctx, networkName, client.NetworkRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
@@ -720,7 +756,7 @@ func (r *DockerRuntime) removeManagedNetwork(ctx context.Context, networkName st
 	return nil
 }
 
-func (r *DockerRuntime) removeManagedVolume(ctx context.Context, volumeName string, machineID uuid.UUID) error {
+func (r *DockerRuntime) removeManagedVolume(ctx context.Context, volumeName string, machine *domain.DevMachine) error {
 	inspection, err := r.client.VolumeInspect(ctx, volumeName, client.VolumeInspectOptions{})
 	if errdefs.IsNotFound(err) {
 		return nil
@@ -728,7 +764,7 @@ func (r *DockerRuntime) removeManagedVolume(ctx context.Context, volumeName stri
 	if err != nil {
 		return err
 	}
-	if !ownedByMachine(inspection.Volume.Labels, machineID) {
+	if !r.resourceOwned(inspection.Volume.Labels, machine) {
 		return fmt.Errorf("volume %s is not owned by machine", volumeName)
 	}
 	if _, err := r.client.VolumeRemove(ctx, volumeName, client.VolumeRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
@@ -798,7 +834,7 @@ func (r *DockerRuntime) RunAgent(ctx context.Context, machine *domain.DevMachine
 		runtimeEnvironment = append(runtimeEnvironment, runTmpEnvironment(runTmpDir(agentRunTmpKey(run)))...)
 	}
 	if inspection, inspectErr := r.client.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{}); inspectErr == nil {
-		if inspection.Container.Config.Image != provider.ImageRef || inspection.Container.Config.Labels["com.kuayle.agent-run-id"] != run.ID.String() {
+		if inspection.Container.Config == nil || (r.config.Worker && !commandOwned(inspection.Container.Config, labels)) || inspection.Container.Config.Image != provider.ImageRef || inspection.Container.Config.Labels["com.kuayle.agent-run-id"] != run.ID.String() {
 			return nil, fmt.Errorf("existing agent container does not match run")
 		}
 		// A container an earlier manager created may have ended while no
@@ -813,7 +849,7 @@ func (r *DockerRuntime) RunAgent(ctx context.Context, machine *domain.DevMachine
 		return execution, err
 	} else if !errdefs.IsNotFound(inspectErr) {
 		return nil, inspectErr
-	} else if run.ContainerSuffix == "" && run.StartedAt != nil {
+	} else if (run.ContainerSuffix == "" && run.StartedAt != nil) || (r.config.Worker && observer != nil && observer.ReattachOnly) {
 		// The attempt started without a container to follow: it was removed
 		// while no manager followed it. Never re-create it.
 		return nil, ErrAgentContainerGone
@@ -1556,6 +1592,9 @@ func uniqueContainerIDs(services []domain.DevMachineService) []string {
 func (r *DockerRuntime) ensureService(ctx context.Context, machine *domain.DevMachine, service domain.DevMachineService, networkName, volumeName string, secrets map[string]string, docker bool) (containerID string, containerCreated bool, networkAttached bool, err error) {
 	inspection, err := r.client.ContainerInspect(ctx, service.ContainerName, client.ContainerInspectOptions{})
 	if err == nil {
+		if r.config.Worker && (inspection.Container.Config == nil || !r.resourceOwned(inspection.Container.Config.Labels, machine)) {
+			return "", false, false, fmt.Errorf("existing container belongs to another worker machine")
+		}
 		if inspection.Container.Config.Image != service.ImageRef || inspection.Container.Config.Labels["com.kuayle.machine-id"] != machine.ID.String() || inspection.Container.Config.Labels["com.kuayle.service"] != service.ServiceType {
 			return "", false, false, fmt.Errorf("existing container does not match service")
 		}
@@ -2453,12 +2492,16 @@ func (r *DockerRuntime) removeContainers(ctx context.Context, containers map[str
 }
 
 func machineLabels(machine *domain.DevMachine) map[string]string {
-	return map[string]string{
+	labels := map[string]string{
 		"com.kuayle.managed":      "true",
 		"com.kuayle.machine-id":   machine.ID.String(),
 		"com.kuayle.workspace-id": machine.WorkspaceID.String(),
 		"com.kuayle.routing-key":  machine.RoutingKey,
 	}
+	if machine.ExecutionTargetID != nil && machine.ExecutionTargetID.String() != domain.LocalExecutionTargetID {
+		labels["com.kuayle.target-id"] = machine.ExecutionTargetID.String()
+	}
+	return labels
 }
 
 func ownedByMachine(labels map[string]string, machineID uuid.UUID) bool {

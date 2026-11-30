@@ -278,7 +278,7 @@ func (r *DevMachineRepository) FailManualCheck(ctx context.Context, op domain.De
 	}
 	defer tx.Rollback()
 	var failed bool
-	if err = tx.GetContext(ctx, &failed, `SELECT EXISTS(SELECT 1 FROM dev_machine_operations WHERE id=$1 AND machine_id=$2 AND action='run_check' AND agent_task_id=$3 AND status='failed')`, op.ID, op.MachineID, task.ID); err != nil {
+	if err = tx.GetContext(ctx, &failed, `SELECT EXISTS(SELECT 1 FROM dev_machine_operations WHERE id=$1 AND machine_id=$2 AND action='run_check' AND agent_task_id=$3 AND status=`+r.finalizingOperationState(op.ID)+`)`, op.ID, op.MachineID, task.ID); err != nil {
 		return err
 	}
 	if !failed {

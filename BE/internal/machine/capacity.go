@@ -52,6 +52,9 @@ func (m *Manager) admit(ctx context.Context, machine *domain.DevMachine) error {
 		return err
 	}
 	if host.CPUMillis <= 0 || host.MemoryMB <= 0 {
+		if machine.ExecutionTargetID != nil && machine.ExecutionTargetID.String() != domain.LocalExecutionTargetID {
+			return &repository.CapacityWaitError{Message: "Worker host capacity is unavailable"}
+		}
 		return nil
 	}
 	return m.store.ReserveMachineCapacity(ctx, machine, repository.HostCapacity{

@@ -179,6 +179,9 @@ authentication.
 | PUT | `/api/system/config/:name` | session only | Instance configuration shows every operator setting and changes the server (at runtime, or by restarting it); it stays an interactive sysadmin action. |
 | POST | `/api/system/config/restart/apply` | session only | Instance configuration shows every operator setting and changes the server (at runtime, or by restarting it); it stays an interactive sysadmin action. |
 | POST | `/api/system/config/restart/validate` | session only | Instance configuration shows every operator setting and changes the server (at runtime, or by restarting it); it stays an interactive sysadmin action. |
+| GET | `/api/system/execution-targets` | session only | Worker enrollment and revocation require an interactive instance sysadmin. |
+| POST | `/api/system/execution-targets` | session only | Worker enrollment and revocation require an interactive instance sysadmin. |
+| POST | `/api/system/execution-targets/:id/revoke` | session only | Worker enrollment and revocation require an interactive instance sysadmin. |
 | POST | `/api/system/push/keys` | session only | Instance Web Push settings and test delivery require an interactive sysadmin session. |
 | GET | `/api/system/push/settings` | session only | Instance Web Push settings and test delivery require an interactive sysadmin session. |
 | PUT | `/api/system/push/settings` | session only | Instance Web Push settings and test delivery require an interactive sysadmin session. |

@@ -169,6 +169,9 @@ func (m *Manager) publishAgent(ctx context.Context, machine *domain.DevMachine, 
 		}
 	}
 	commit, err := m.runtime.PublishCheckout(ctx, machine, services, checkout, request)
+	if errors.Is(err, ErrWorkerAmbiguous) || errors.Is(err, ErrWorkerDisconnected) {
+		return err
+	}
 	remains := errors.Is(err, ErrPublishedWorkRemains)
 	if err != nil && !remains {
 		var terminal *terminalOperationError

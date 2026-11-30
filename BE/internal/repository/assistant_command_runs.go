@@ -311,8 +311,8 @@ func checkTemporaryMachineQuota(ctx context.Context, tx *sqlx.Tx, ws uuid.UUID, 
 // that are not yet asked to be deleted.
 func (r *DevMachineRepository) ListExpiredTemporaryMachines(ctx context.Context, now time.Time, limit int) ([]domain.DevMachine, error) {
 	machines := []domain.DevMachine{}
-	err := r.db.SelectContext(ctx, &machines, `SELECT * FROM dev_machines WHERE execution_target_id=$3 AND temporary_expires_at IS NOT NULL AND temporary_expires_at <= $1 AND delete_requested_at IS NULL
- ORDER BY temporary_expires_at LIMIT $2`, now, limit, r.managerTargetID)
+	err := r.db.SelectContext(ctx, &machines, `SELECT * FROM dev_machines WHERE execution_target_id=$3 AND ($4::uuid IS NULL OR id=$4) AND temporary_expires_at IS NOT NULL AND temporary_expires_at <= $1 AND delete_requested_at IS NULL
+ ORDER BY temporary_expires_at LIMIT $2`, now, limit, r.managerTargetID, r.workerMachine)
 	return machines, err
 }
 
@@ -447,13 +447,13 @@ func (r *DevMachineRepository) FailCommandRun(ctx context.Context, op domain.Dev
 		return ErrAgentTaskUnauthorized
 	}
 	result, err := r.db.ExecContext(ctx, `UPDATE assistant_command_runs SET status='failed',error=left($3,2048),finished_at=now() WHERE id=$1 AND machine_id=$2 AND status IN ('queued','running')
- AND EXISTS(SELECT 1 FROM dev_machine_operations WHERE id=$4 AND machine_id=$2 AND action='run_command' AND idempotency_key=$5 AND status='failed')`, id, op.MachineID, summary, op.ID, op.IdempotencyKey)
+ AND EXISTS(SELECT 1 FROM dev_machine_operations WHERE id=$4 AND machine_id=$2 AND action='run_command' AND idempotency_key=$5 AND status=`+r.finalizingOperationState(op.ID)+`)`, id, op.MachineID, summary, op.ID, op.IdempotencyKey)
 	if err != nil {
 		return err
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		var failed bool
-		if err = r.db.GetContext(ctx, &failed, `SELECT EXISTS(SELECT 1 FROM dev_machine_operations WHERE id=$1 AND action='run_command' AND status='failed')`, op.ID); err != nil {
+		if err = r.db.GetContext(ctx, &failed, `SELECT EXISTS(SELECT 1 FROM dev_machine_operations WHERE id=$1 AND action='run_command' AND status=`+r.finalizingOperationState(op.ID)+`)`, op.ID); err != nil {
 			return err
 		}
 		if !failed {

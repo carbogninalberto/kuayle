@@ -226,7 +226,7 @@ func TestMachineLaunchRetriesInfrastructureFailures(t *testing.T) {
 				return rt.runMachineAgent(context.Background(), m, run, checkout, []string{"codex"}, nil, nil, obs)
 			}
 			_, err := execute()
-			require.ErrorIs(t, err, errRetryMachineLaunch)
+			require.ErrorIs(t, err, ErrRetryMachineLaunch)
 			require.NotContains(t, fake.commands, []string{machineAgent, "stop", machineAgentPhase(run)})
 			fake.fail = ""
 			result, err := execute()
@@ -245,6 +245,6 @@ func TestSupersededMachineFollowerLeavesWinningClaimAlone(t *testing.T) {
 	fake := &machineExecFake{machine: m, claimed: map[string]string{phase: "old-id"}}
 	observer := &AgentObserver{Started: func(string) error { fake.claimed[phase] = "pending new-id"; return nil }}
 	_, err := (&DockerRuntime{client: fake}).runMachineAgent(t.Context(), m, run, nil, []string{"codex"}, nil, nil, observer)
-	require.ErrorIs(t, err, errRetryMachineLaunch)
+	require.ErrorIs(t, err, ErrRetryMachineLaunch)
 	require.NotContains(t, fake.commands, []string{machineAgent, "stop", phase})
 }

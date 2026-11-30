@@ -328,6 +328,8 @@ type DevMachineRuntimeCredential struct {
 }
 
 type DevMachineOperation struct {
+	LeaseVersion      int64                     `json:"-" db:"lease_version"`
+	SessionEpoch      int64                     `json:"-" db:"session_epoch"`
 	ID                uuid.UUID                 `json:"id" db:"id"`
 	MachineID         uuid.UUID                 `json:"machine_id" db:"machine_id"`
 	AgentRunID        *uuid.UUID                `json:"agent_run_id,omitempty" db:"agent_run_id"`

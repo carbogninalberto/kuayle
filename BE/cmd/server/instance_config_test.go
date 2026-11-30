@@ -40,9 +40,12 @@ func TestInstanceConfigRequiresAnUnscopedSysadminSession(t *testing.T) {
 			}
 			e := echo.New()
 			svc := service.NewInstanceConfigService(cfg, nil)
-			h := &appHandlers{instanceConfig: handler.NewInstanceConfigHandler(svc, func(id uuid.UUID) bool { return id == admin })}
+			h := &appHandlers{executionTargets: handler.NewExecutionTargetHandler(nil, func(id uuid.UUID) bool { return id == admin }), instanceConfig: handler.NewInstanceConfigHandler(svc, func(id uuid.UUID) bool { return id == admin })}
 			registerRoutes(e, h, testMiddleware(auth))
 			for _, route := range []struct{ method, path, body string }{
+				{"GET", "/api/system/execution-targets", ""},
+				{"POST", "/api/system/execution-targets", `{"name":"remote"}`},
+				{"POST", "/api/system/execution-targets/" + uuid.NewString() + "/revoke", ""},
 				{"GET", "/api/system/config", ""},
 				{"PUT", "/api/system/config/" + config.VarWorkflowPipelines, `{"value":"false"}`},
 				{"DELETE", "/api/system/config/" + config.VarWorkflowPipelines, ""},

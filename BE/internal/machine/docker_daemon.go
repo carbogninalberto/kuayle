@@ -357,7 +357,7 @@ func parseDiskUsageKiB(output string) (int64, error) {
 
 // removeDockerVolume removes the daemon's data volume at teardown.
 func (r *DockerRuntime) removeDockerVolume(ctx context.Context, machine *domain.DevMachine) error {
-	err := r.removeManagedVolume(ctx, dockerVolumeName(machine), machine.ID)
+	err := r.removeManagedVolume(ctx, dockerVolumeName(machine), machine)
 	if errdefs.IsNotFound(err) {
 		return nil
 	}

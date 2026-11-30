@@ -102,7 +102,62 @@ to acquire its first target once. Operations inherit the assignment from their m
 The manager filters by its target before leasing operations or selecting machines
 for recovery, deletion, port scans, resource sampling and disk-floor enforcement.
 Task reuse and pipeline placement still require the same creator and workspace.
-Remote workers are planned for a later release. See the [upgrade procedure](docs/dev-machines.md#execution-targets).
+Workspace placement remains restricted to `local`. A sysadmin can enroll a remote daemon and inspect its health. The API has no remote placement request or workspace grant. [Operator preview](docs/dev-machines.md#worker-enrollment-preview)
+
+### Authenticated worker control
+
+The API owns target registration and revocation. An optional HTTPS listener in
+`cmd/machine-manager` owns certificate issuance and worker connections. The
+coordinator retains PostgreSQL, GitHub App keys, storage access, quota admission,
+task authorization and the operation state machine. Local operations call
+`DockerRuntime` directly. A leased remote operation receives its own fenced
+repository and a proxy implementing the same runtime interface. The worker has
+a local Docker socket, persistent private key and operation journal.
+
+The worker initiates a WebSocket using subprotocol `kuayle.worker.v1`. Its hello
+identifies the daemon's marker. The welcome assigns an epoch and supplies the
+coordinator's workload egress, Compose image and container security policies. Heartbeats report
+Docker readiness, host resources, free and total disk, quota mode, architecture,
+capabilities and observed image IDs or digests. The server measures heartbeat age
+and considers a session offline after 45 seconds. A worker advertises availability
+by pulling. The coordinator can run four operations per connection and multiplex
+nested runtime calls and observations by command UUID. Leases last two minutes
+and the coordinator renews them every 30 seconds.
+
+PostgreSQL binds the target, epoch, machine and monotonic lease version. Replacing
+a session, revoking a key or changing machine generation fences new effects.
+Cleanup retains the manager's action-specific generation exceptions. Reads and
+writes on the operation store acquire the fence in their database transaction.
+This includes callbacks which run in a fresh cleanup context. Idle machine
+reconciliation goes through a leased operation. Remote workspace volumes and
+service containers carry a target ownership label.
+
+The coordinator seals each command to the enrolled P-256 public key with HPKE.
+The authenticated context includes the command UUID, operation, lease, target,
+epoch, action, generation, method and expiry. For a run, the coordinator selects
+the decrypted environment from its saved snapshot and keeps the redaction set
+centrally. The worker calls back for checkout or inbox preparation, authorization,
+start acknowledgement and sequenced output. The manager persists complete
+redacted records through its existing observer. Repeated observations on a call
+are acknowledged once. Agent log replay across calls uses the existing durable
+run, source and sequence keys.
+
+The worker records command acceptance before invoking Docker. On a lost spawn
+response it verifies the original volume before adopting the same resources.
+Losing the connection stops new handoffs. An executor continues supervising an
+acknowledged agent until it exits, its runtime deadline, or the last lease
+expiry. The worker reconnects after its in-flight calls settle. Output produced
+offline stays in the terminal journal or named run container. Recovery follows
+the same attempt and replays its output through the coordinator.
+Approved commands and publications require a durable outcome to replay a result.
+A missing outcome interrupts the operation for explicit resolution. Receipts
+contain IDs, method, status and, where needed, the exit code or Git commit.
+A confirmed terminal operation permits removal of its local receipts.
+
+A worker operator can inspect processes, credentials and data on that daemon
+and can falsify runtime observations. Certificate verification, lease fencing
+and the immutable machine assignment restrict what the control plane delivers.
+Remote gateway and relay traffic and workspace grants are separate rollout steps.
 
 ## Network Isolation
 

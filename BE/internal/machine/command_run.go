@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -392,6 +393,15 @@ func (m *Manager) runCommand(ctx context.Context, machine *domain.DevMachine, op
 			return err
 		}
 		finishOutput = func() error { return errors.Join(stdout.Close(), stderr.Close()) }
+	}
+	finishOutput = sync.OnceValue(finishOutput)
+	observer.FlushOutput = func(final bool) error {
+		if final {
+			if err := finishOutput(); err != nil {
+				return err
+			}
+		}
+		return writer.flush()
 	}
 	flushDone := make(chan error, 1)
 	go func() {
