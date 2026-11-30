@@ -2,11 +2,10 @@ package machine
 
 import (
 	"context"
-	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/moby/moby/client"
 )
 
@@ -24,12 +23,6 @@ type CapacityConfig struct {
 	ReservedMemoryMB  int
 	CPUOvercommit     float64
 }
-
-// capacityWaitError defers an operation until resources free up. It is not a
-// failure and does not consume one of the operation's attempts.
-type capacityWaitError struct{ message string }
-
-func (e *capacityWaitError) Error() string { return "host_capacity_wait: " + e.message }
 
 const capacityRetryDelay = 30 * time.Second
 
@@ -49,62 +42,52 @@ func (m *Manager) SetCapacity(config CapacityConfig) {
 	m.capacity = &config
 }
 
-// admit reserves the machine's resources or returns a capacity wait. Admission
-// is serialized within this manager; machines admitted but not yet recorded as
-// running are counted from memory, so concurrent spawns cannot overcommit.
-// The returned release must be called when the operation finishes.
-func (m *Manager) admit(ctx context.Context, machine *domain.DevMachine) (func(), error) {
-	release := func() {}
+// admit records a durable claim on this daemon before starting Docker work.
+func (m *Manager) admit(ctx context.Context, machine *domain.DevMachine) error {
 	if m.capacity == nil {
-		return release, nil
+		return nil
 	}
 	host, err := m.runtime.HostResources(ctx)
 	if err != nil {
-		return release, err
+		return err
 	}
 	if host.CPUMillis <= 0 || host.MemoryMB <= 0 {
-		return release, nil
+		return nil
 	}
-	m.admissionMu.Lock()
-	defer m.admissionMu.Unlock()
-	allocations, err := m.store.ListResourceAllocations(ctx)
-	if err != nil {
-		return release, err
+	return m.store.ReserveMachineCapacity(ctx, machine, repository.HostCapacity{
+		CPUMillis: host.CPUMillis, MemoryMB: host.MemoryMB,
+		ReservedCPUMillis: m.capacity.ReservedCPUMillis, ReservedMemoryMB: m.capacity.ReservedMemoryMB, CPUOvercommit: m.capacity.CPUOvercommit,
+	})
+}
+
+// Return idle when reconciliation should leave this failed/expired runtime
+// alone for this pass. A pause of missing containers must not create a live
+// allocation, even after a previous pass released the reservation.
+func (m *Manager) reconcileTerminalReservation(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService) (idle bool, err error) {
+	if !machine.HasCapacityReservation() && machine.DesiredStatus != domain.DevMachineStatusPaused {
+		return false, nil
 	}
-	cpu, memory := machine.CPUMillis, machine.MemoryMB
-	for _, allocation := range allocations {
-		if allocation.MachineID == machine.ID {
-			continue
+	live, err := m.runtime.HasLiveMachineContainers(ctx, machine.ID)
+	if err != nil || live {
+		return false, err
+	}
+	if !machine.HasCapacityReservation() {
+		return true, nil
+	}
+	// A failed provision may have created storage before recording its name.
+	// Keep surviving runtime names so a later delete still goes through teardown.
+	observed := *machine
+	if machine.WorkspaceVolumeName == nil && machine.DockerNetworkName == nil {
+		inspection, err := m.runtime.Inspect(ctx, machine, services)
+		if err != nil {
+			return true, err
 		}
-		if _, pending := m.admitted[allocation.MachineID]; pending {
-			continue
+		if inspection.NetworkExists {
+			observed.DockerNetworkName = &inspection.NetworkName
 		}
-		cpu += allocation.CPUMillis
-		memory += allocation.MemoryMB
-	}
-	for id, pending := range m.admitted {
-		if id != machine.ID {
-			cpu += pending.CPUMillis
-			memory += pending.MemoryMB
+		if inspection.VolumeExists {
+			observed.WorkspaceVolumeName = &inspection.VolumeName
 		}
 	}
-	memoryLimit := host.MemoryMB - m.capacity.ReservedMemoryMB
-	cpuLimit := int(float64(host.CPUMillis-m.capacity.ReservedCPUMillis) * m.capacity.CPUOvercommit)
-	runningMemory := memory - machine.MemoryMB
-	if memory > memoryLimit {
-		return release, &capacityWaitError{message: fmt.Sprintf("waiting for host memory: this machine needs %d MB and running machines already use %d MB of the %d MB available to machines", machine.MemoryMB, runningMemory, max(memoryLimit, 0))}
-	}
-	runningCPU := cpu - machine.CPUMillis
-	if cpu > cpuLimit {
-		return release, &capacityWaitError{message: fmt.Sprintf("waiting for host CPU: this machine needs %d millicores and running machines already use %d of the %d available to machines", machine.CPUMillis, runningCPU, max(cpuLimit, 0))}
-	}
-	if m.admitted == nil {
-		m.admitted = map[uuid.UUID]HostResources{}
-	}
-	m.admitted[machine.ID] = HostResources{CPUMillis: machine.CPUMillis, MemoryMB: machine.MemoryMB}
-	return func() {
-		m.admissionMu.Lock()
-		delete(m.admitted, machine.ID)
-		m.admissionMu.Unlock()
-	}, nil
+	return true, m.store.ReleaseMachineReservation(ctx, &observed)
 }

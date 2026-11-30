@@ -224,6 +224,15 @@ func statfsByteCount(blocks, blockSize uint64) (int64, error) {
 	return int64(blocks * blockSize), nil
 }
 
+// Include paused and restarting containers, and workloads such as previews
+// that need not have a service row or a recorded container ID.
+func (r *DockerRuntime) HasLiveMachineContainers(ctx context.Context, machineID uuid.UUID) (bool, error) {
+	filters := make(client.Filters).Add("label", "com.kuayle.machine-id="+machineID.String()).
+		Add("status", "running", "paused", "restarting")
+	containers, err := r.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+	return len(containers.Items) > 0, err
+}
+
 func (r *DockerRuntime) Inspect(ctx context.Context, machine *domain.DevMachine, services []domain.DevMachineService) (RuntimeInspection, error) {
 	networkName := "kuayle-machine-" + machine.RoutingKey
 	if machine.DockerNetworkName != nil && *machine.DockerNetworkName != "" {

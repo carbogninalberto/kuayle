@@ -2,78 +2,182 @@ package machine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/agent"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/stretchr/testify/require"
 )
 
 type capacityStoreFake struct {
 	*managerStoreFake
-	allocations []domain.DevMachineResourceAllocation
+	usage      repository.CapacityUsage
+	reserveErr error
 }
 
-func (f *capacityStoreFake) ListResourceAllocations(context.Context) ([]domain.DevMachineResourceAllocation, error) {
-	return f.allocations, nil
+func (f *capacityStoreFake) ReserveMachineCapacity(_ context.Context, machine *domain.DevMachine, host repository.HostCapacity) error {
+	if f.reserveErr != nil {
+		return f.reserveErr
+	}
+	return host.Check(machine, f.usage)
 }
 
-func TestHostAdmissionReservesCapacityAndQueuesWhatDoesNotFit(t *testing.T) {
-	running := uuid.New()
-	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{}, allocations: []domain.DevMachineResourceAllocation{{MachineID: running, CPUMillis: 2000, MemoryMB: 4096}}}
+func (f *capacityStoreFake) RestoreResizeCapacity(context.Context, *domain.DevMachine) error {
+	return nil
+}
+
+func TestHostAdmissionUsesHostReservesAndCPUOvercommit(t *testing.T) {
+	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{}, usage: repository.CapacityUsage{OtherCPU: 2000, OtherMemory: 4096}}
 	runtime := &runtimeFake{host: HostResources{CPUMillis: 4000, MemoryMB: 10240}}
 	manager := &Manager{store: store, runtime: runtime}
 	manager.SetCapacity(CapacityConfig{ReservedCPUMillis: 1000, ReservedMemoryMB: 2048, CPUOvercommit: 2})
-	machine := func(cpu, memory int) *domain.DevMachine {
-		return &domain.DevMachine{ID: uuid.New(), CPUMillis: cpu, MemoryMB: memory}
+	machine := &domain.DevMachine{ID: uuid.New(), CPUMillis: 4000, MemoryMB: 4096}
+	require.NoError(t, manager.admit(context.Background(), machine))
+	machine.CPUMillis++
+	var wait *repository.CapacityWaitError
+	require.ErrorAs(t, manager.admit(context.Background(), machine), &wait)
+	require.Contains(t, wait.Message, "CPU")
+	store.reserveErr = errors.New("reservation store unavailable")
+	for _, host := range []HostResources{{CPUMillis: 4000}, {MemoryMB: 8192}} {
+		runtime.host = host
+		require.NoError(t, manager.admit(context.Background(), machine), "unknown host size bypasses the reservation store")
 	}
-	// 10240-2048 = 8192 MB for machines; 4096 already held.
-	first, err := manager.admit(context.Background(), machine(2000, 4096))
-	require.NoError(t, err)
-	var wait *capacityWaitError
-	_, err = manager.admit(context.Background(), machine(500, 512))
-	require.ErrorAs(t, err, &wait, "an admitted machine not yet running still counts")
-	require.Contains(t, wait.message, "memory")
-	first()
-	release, err := manager.admit(context.Background(), machine(500, 512))
-	require.NoError(t, err)
-	release()
-	// CPU: (4000-1000)*2 = 6000 millicores; 2000 held.
-	_, err = manager.admit(context.Background(), machine(4500, 1024))
-	require.ErrorAs(t, err, &wait)
-	require.Contains(t, wait.message, "CPU")
-	// A paused machine restarting does not count its own allocation twice.
-	restart, err := manager.admit(context.Background(), &domain.DevMachine{ID: running, CPUMillis: 2000, MemoryMB: 8192})
-	require.NoError(t, err)
-	restart()
-	// Unknown host size or disabled admission never blocks.
-	runtime.host = HostResources{}
-	release, err = manager.admit(context.Background(), machine(64000, 1<<20))
-	require.NoError(t, err)
-	release()
-	disabled := &Manager{store: store, runtime: &runtimeFake{host: HostResources{CPUMillis: 1000, MemoryMB: 1024}}}
-	release, err = disabled.admit(context.Background(), machine(64000, 1<<20))
-	require.NoError(t, err)
-	release()
+	manager.capacity = nil
+	require.NoError(t, manager.admit(context.Background(), machine), "disabled admission")
+}
+
+func TestRecoveryRecordsHostCapacityWait(t *testing.T) {
+	machine := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), Status: "queued", DesiredStatus: "running", CPUMillis: 1000, MemoryMB: 2048}
+	store := &capacityStoreFake{
+		managerStoreFake: &managerStoreFake{machine: machine, services: []domain.DevMachineService{{ServiceType: "egress", ServiceKey: "egress"}}},
+		usage:            repository.CapacityUsage{OtherMemory: 2048},
+	}
+	runtime := &runtimeFake{host: HostResources{CPUMillis: 2000, MemoryMB: 2048}}
+	manager := &Manager{store: store, runtime: runtime}
+	manager.SetCapacity(CapacityConfig{})
+	manager.reconcileMachine(context.Background(), machine, false, time.Now())
+	require.Zero(t, runtime.spawned)
+	require.Len(t, store.events, 1)
+	require.Equal(t, "host_capacity_wait", store.events[0].EventType)
+	require.Contains(t, string(store.events[0].Payload), "waiting for host memory")
+}
+
+func (f *capacityStoreFake) ReleaseMachineReservation(_ context.Context, machine *domain.DevMachine) error {
+	f.machine.ReservedCPUMillis, f.machine.ReservedMemoryMB = 0, 0
+	f.machine.DockerNetworkName, f.machine.WorkspaceVolumeName = machine.DockerNetworkName, machine.WorkspaceVolumeName
+	return nil
+}
+
+func (f *capacityStoreFake) QueueFailedMachineRecovery(context.Context, *domain.DevMachine) error {
+	f.actions = append(f.actions, domain.DevMachineOpStart)
+	return nil
+}
+
+func TestReconcileReleasesStrandedReservationWithoutRestoppingMachine(t *testing.T) {
+	machine := &domain.DevMachine{ID: uuid.New(), Status: "stopped", DesiredStatus: "stopped", ReservedMemoryMB: 2048}
+	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}
+	manager := &Manager{store: store, runtime: &runtimeFake{}}
+	manager.reconcileMachine(context.Background(), machine, false, time.Now())
+	require.False(t, machine.HasCapacityReservation())
+	require.Empty(t, store.states, "recording another stop would reset stopped_at")
+}
+
+type reservationRuntimeFake struct {
+	*runtimeFake
+	live       bool
+	listErr    error
+	inspection RuntimeInspection
+}
+
+func (r *reservationRuntimeFake) HasLiveMachineContainers(context.Context, uuid.UUID) (bool, error) {
+	return r.live, r.listErr
+}
+
+func (r *reservationRuntimeFake) Inspect(context.Context, *domain.DevMachine, []domain.DevMachineService) (RuntimeInspection, error) {
+	return r.inspection, nil
+}
+
+func TestReleasingIdleFailedReservationKeepsUnrecordedWorkspaceForTeardown(t *testing.T) {
+	machine := &domain.DevMachine{ID: uuid.New(), Status: "failed", DesiredStatus: "running", ReservedMemoryMB: 2048}
+	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}
+	runtime := &reservationRuntimeFake{runtimeFake: &runtimeFake{}, inspection: RuntimeInspection{VolumeExists: true, VolumeName: "old-workspace"}}
+	manager := &Manager{store: store, runtime: runtime}
+	manager.reconcileMachine(context.Background(), machine, true, time.Now())
+	require.False(t, machine.HasCapacityReservation())
+	require.False(t, domain.DevMachineSafelyPurgeable(machine), "deletion must still tear down the volume")
+}
+
+func TestReconcileReleasesTerminalReservationOnlyWhenRuntimeIsIdle(t *testing.T) {
+	for _, status := range []domain.DevMachineStatus{"failed", "expired"} {
+		for _, tc := range []struct {
+			name            string
+			live            bool
+			listErr         error
+			wantReservation bool
+		}{
+			{name: "idle"},
+			{name: "live", live: true, wantReservation: true},
+			{name: "docker unavailable", listErr: errors.New("list failed"), wantReservation: true},
+		} {
+			t.Run(string(status)+"/"+tc.name, func(t *testing.T) {
+				machine := &domain.DevMachine{ID: uuid.New(), Status: status, DesiredStatus: "running", ReservedMemoryMB: 2048}
+				store := &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}
+				runtime := &reservationRuntimeFake{runtimeFake: &runtimeFake{}, live: tc.live, listErr: tc.listErr}
+				manager := &Manager{store: store, runtime: runtime}
+				// A disk-floor breach prevents provisioning. Idle reservations must still be reconciled.
+				manager.reconcileMachine(context.Background(), machine, true, time.Now())
+				require.Equal(t, tc.wantReservation, machine.HasCapacityReservation())
+				require.Equal(t, status, machine.Status)
+			})
+		}
+	}
+}
+
+func TestFailedRuntimeRecoveryUsesLeasedStart(t *testing.T) {
+	machine := &domain.DevMachine{ID: uuid.New(), Status: "failed", DesiredStatus: "running", Generation: 3}
+	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine, services: []domain.DevMachineService{{ServiceKey: "egress", ServiceType: "egress"}}}}
+	runtime := &runtimeFake{}
+	manager := &Manager{store: store, runtime: runtime}
+	manager.reconcileMachine(context.Background(), machine, false, time.Now())
+	require.Zero(t, runtime.spawned, "failed machines reacquire capacity under a lease")
+	require.Equal(t, []domain.DevMachineOperationAction{domain.DevMachineOpStart}, store.actions)
+}
+
+func TestMissingTerminalRuntimeCannotAcquireAPausedAllocation(t *testing.T) {
+	for _, status := range []domain.DevMachineStatus{"failed", "expired"} {
+		t.Run(string(status), func(t *testing.T) {
+			machine := &domain.DevMachine{ID: uuid.New(), Status: status, DesiredStatus: "paused", ReservedMemoryMB: 2048}
+			store := &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}
+			runtime := &reservationRuntimeFake{runtimeFake: &runtimeFake{}}
+			manager := &Manager{store: store, runtime: runtime}
+			for range 2 {
+				manager.reconcileMachine(context.Background(), machine, false, time.Now())
+				require.False(t, machine.HasCapacityReservation())
+				require.Equal(t, status, machine.Status, "paused machines count toward host admission")
+			}
+			require.Zero(t, runtime.paused)
+		})
+	}
 }
 
 // A machine that does not fit says what it needs, beside what the running
 // machines already use of the limit, so a person can tell why it waits.
 func TestHostAdmissionNamesWhatTheWaitingMachineNeeds(t *testing.T) {
-	running := uuid.New()
-	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{}, allocations: []domain.DevMachineResourceAllocation{{MachineID: running, CPUMillis: 2000, MemoryMB: 4096}}}
+	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{}, usage: repository.CapacityUsage{OtherCPU: 2000, OtherMemory: 4096}}
 	manager := &Manager{store: store, runtime: &runtimeFake{host: HostResources{CPUMillis: 8000, MemoryMB: 16384}}}
 	manager.SetCapacity(CapacityConfig{ReservedCPUMillis: 1000, ReservedMemoryMB: 2048, CPUOvercommit: 1})
-	var wait *capacityWaitError
-	_, err := manager.admit(context.Background(), &domain.DevMachine{ID: uuid.New(), CPUMillis: 1000, MemoryMB: 12288})
+	var wait *repository.CapacityWaitError
+	err := manager.admit(context.Background(), &domain.DevMachine{ID: uuid.New(), CPUMillis: 1000, MemoryMB: 12288})
 	require.ErrorAs(t, err, &wait)
-	require.Equal(t, "waiting for host memory: this machine needs 12288 MB and running machines already use 4096 MB of the 14336 MB available to machines", wait.message)
+	require.Equal(t, "waiting for host memory: this machine needs 12288 MB and running machines already use 4096 MB of the 14336 MB available to machines", wait.Message)
 
-	_, err = manager.admit(context.Background(), &domain.DevMachine{ID: uuid.New(), CPUMillis: 6000, MemoryMB: 512})
+	err = manager.admit(context.Background(), &domain.DevMachine{ID: uuid.New(), CPUMillis: 6000, MemoryMB: 512})
 	require.ErrorAs(t, err, &wait)
-	require.Equal(t, "waiting for host CPU: this machine needs 6000 millicores and running machines already use 2000 of the 7000 available to machines", wait.message)
+	require.Equal(t, "waiting for host CPU: this machine needs 6000 millicores and running machines already use 2000 of the 7000 available to machines", wait.Message)
 }
 
 type deferringStoreFake struct {
@@ -89,6 +193,48 @@ func (f *deferringStoreFake) DeferOperation(_ context.Context, _ uuid.UUID, _, c
 func (f *deferringStoreFake) FailOperation(context.Context, uuid.UUID, string, string, string, bool) (bool, error) {
 	f.failed++
 	return false, nil
+}
+
+// A teardown may finish while another operation waits for a lease. A start
+// with no runtime work to do must not acquire or wait for a reservation.
+func TestSettledStartDoesNotReserveHostCapacity(t *testing.T) {
+	machine := &domain.DevMachine{ID: uuid.New(), Status: domain.DevMachineStatusDestroyed, Generation: 2, CPUMillis: 2000, MemoryMB: 4096}
+	store := &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}
+	manager := &Manager{store: store, runtime: &runtimeFake{host: HostResources{CPUMillis: 1000, MemoryMB: 1024}}}
+	manager.SetCapacity(CapacityConfig{})
+	err := manager.processOperation(context.Background(), &domain.DevMachineOperation{MachineID: machine.ID, Generation: 2, Action: domain.DevMachineOpStart})
+	require.NoError(t, err)
+}
+
+func TestSupersededAdmissionCompletesLifecycleAndDefersPendingResize(t *testing.T) {
+	for _, action := range []domain.DevMachineOperationAction{domain.DevMachineOpSpawn, domain.DevMachineOpStart, domain.DevMachineOpResize} {
+		t.Run(string(action), func(t *testing.T) {
+			machine := pendingResizeMachine("running", 2000, 2048, 20)
+			if action != domain.DevMachineOpResize {
+				machine.Status = domain.DevMachineStatusStopped
+			}
+			store := &deferringStoreFake{capacityStoreFake: &capacityStoreFake{
+				managerStoreFake: &managerStoreFake{machine: machine}, reserveErr: repository.ErrStaleAdmission,
+			}}
+			runtime := &resizeRuntimeFake{runtimeFake: &runtimeFake{host: HostResources{CPUMillis: 4000, MemoryMB: 8192}}}
+			manager := &Manager{store: store, runtime: runtime, operationSlots: make(chan struct{}, 1)}
+			manager.SetCapacity(CapacityConfig{})
+			manager.operationSlots <- struct{}{}
+			manager.operations.Add(1)
+			manager.processLeasedOperation(context.Background(), domain.DevMachineOperation{
+				ID: uuid.New(), MachineID: machine.ID, Generation: machine.Generation, Action: action,
+			})
+			require.Zero(t, store.failed)
+			require.Zero(t, runtime.started+runtime.spawned)
+			require.Empty(t, runtime.updates)
+			if action == domain.DevMachineOpResize {
+				require.Equal(t, []string{"machine_changed"}, store.deferred)
+				require.NotNil(t, machine.PendingCPUMillis)
+			} else {
+				require.Equal(t, 1, store.completedOperations)
+			}
+		})
+	}
 }
 
 func TestSpawnWithoutHostCapacityIsDeferredNotFailed(t *testing.T) {
@@ -110,10 +256,9 @@ func TestSpawnWithoutHostCapacityIsDeferredNotFailed(t *testing.T) {
 // stops them.
 func TestHostCapacityWaitNeverStopsAnIdleMachine(t *testing.T) {
 	machine := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), Status: domain.DevMachineStatusStopped, DesiredStatus: domain.DevMachineStatusRunning, Generation: 1, CPUMillis: 1000, MemoryMB: 4096}
-	idle := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), Status: domain.DevMachineStatusRunning, DesiredStatus: domain.DevMachineStatusRunning, Generation: 7}
 	store := &deferringStoreFake{capacityStoreFake: &capacityStoreFake{
 		managerStoreFake: &managerStoreFake{machine: machine},
-		allocations:      []domain.DevMachineResourceAllocation{{MachineID: idle.ID, CPUMillis: 1000, MemoryMB: 4096}},
+		usage:            repository.CapacityUsage{OtherCPU: 1000, OtherMemory: 4096},
 	}}
 	runtime := &runtimeFake{host: HostResources{CPUMillis: 4000, MemoryMB: 8192}}
 	manager := &Manager{store: store, runtime: runtime, operationSlots: make(chan struct{}, 1)}

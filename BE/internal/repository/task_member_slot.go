@@ -54,8 +54,8 @@ func memberSlot(ctx context.Context, tx *sqlx.Tx, root domain.AgentTask, role st
   AND `+holdsTaskSlot("t")+`) AS tasks,
  COALESCE(`+taskSlotLimit+`,$5) AS slots
  FROM dev_machines m LEFT JOIN dev_machine_workspace_policies policy ON policy.workspace_id=m.workspace_id
- WHERE m.workspace_id=$1 AND m.id=$2 AND m.created_by_user_id=$3 AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
- `, root.WorkspaceID, root.MachineID, root.CreatorID, self, domain.DefaultTaskMachineMaxTasks)
+ WHERE m.execution_target_id=$6 AND m.workspace_id=$1 AND m.id=$2 AND m.created_by_user_id=$3 AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
+ `, root.WorkspaceID, root.MachineID, root.CreatorID, self, domain.DefaultTaskMachineMaxTasks, domain.LocalExecutionTargetID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return uuid.Nil, ErrNoTaskSlot
 	}
@@ -98,8 +98,8 @@ func loadMemberPlacementRoot(ctx context.Context, tx *sqlx.Tx, taskID, workspace
 	err := tx.GetContext(ctx, &root, `SELECT root.*, member.role AS member_role, member.last_read_seq AS member_read,
  m.id IS NOT NULL AS machine_owned
  FROM task_members member JOIN agent_tasks root ON root.id=member.task_id AND root.workspace_id=member.workspace_id
- LEFT JOIN dev_machines m ON m.id=root.machine_id AND m.workspace_id=root.workspace_id AND m.created_by_user_id=root.creator_id AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
- WHERE member.member_task_id=$1 AND member.workspace_id=$2 FOR UPDATE OF root`, taskID, workspaceID)
+ LEFT JOIN dev_machines m ON m.execution_target_id=$3 AND m.id=root.machine_id AND m.workspace_id=root.workspace_id AND m.created_by_user_id=root.creator_id AND m.status<>'destroyed' AND m.delete_requested_at IS NULL
+ WHERE member.member_task_id=$1 AND member.workspace_id=$2 FOR UPDATE OF root`, taskID, workspaceID, domain.LocalExecutionTargetID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

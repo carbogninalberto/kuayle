@@ -205,8 +205,8 @@ func (r *DevMachineRepository) SetListeningPorts(ctx context.Context, machineID 
 // ListPortScanMachines returns running machines, least recently scanned first.
 func (r *DevMachineRepository) ListPortScanMachines(ctx context.Context, limit int) ([]domain.DevMachine, error) {
 	machines := []domain.DevMachine{}
-	err := r.db.SelectContext(ctx, &machines, `SELECT * FROM dev_machines WHERE status='running' AND desired_status='running'
- ORDER BY listening_ports_at NULLS FIRST,id LIMIT $1`, limit)
+	err := r.db.SelectContext(ctx, &machines, `SELECT * FROM dev_machines WHERE execution_target_id=$2 AND status='running' AND desired_status='running'
+ ORDER BY listening_ports_at NULLS FIRST,id LIMIT $1`, limit, r.managerTargetID)
 	return machines, err
 }
 

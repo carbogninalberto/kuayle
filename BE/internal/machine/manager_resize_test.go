@@ -7,15 +7,21 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/domain"
+	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/stretchr/testify/require"
 )
 
 type resizeStoreFake struct {
 	*capacityStoreFake
-	finished      []bool
-	finishFailure *string
-	limits        []string
-	failRetryable *bool
+	restoreCapacityErr error
+	finished           []bool
+	finishFailure      *string
+	limits             []string
+	failRetryable      *bool
+}
+
+func (f *resizeStoreFake) RestoreResizeCapacity(context.Context, *domain.DevMachine) error {
+	return f.restoreCapacityErr
 }
 
 func (f *resizeStoreFake) FinishResize(_ context.Context, _ uuid.UUID, applied bool, failure *string) error {
@@ -61,8 +67,8 @@ func pendingResizeMachine(status domain.DevMachineStatus, cpu, memory, disk int)
 	}
 }
 
-func newResizeManager(machine *domain.DevMachine, host HostResources, allocations ...domain.DevMachineResourceAllocation) (*Manager, *resizeStoreFake, *resizeRuntimeFake) {
-	store := &resizeStoreFake{capacityStoreFake: &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}, allocations: allocations}}
+func newResizeManager(machine *domain.DevMachine, host HostResources) (*Manager, *resizeStoreFake, *resizeRuntimeFake) {
+	store := &resizeStoreFake{capacityStoreFake: &capacityStoreFake{managerStoreFake: &managerStoreFake{machine: machine}}}
 	runtime := &resizeRuntimeFake{runtimeFake: &runtimeFake{host: host}}
 	manager := &Manager{store: store, runtime: runtime, operationSlots: make(chan struct{}, 1)}
 	manager.SetCapacity(CapacityConfig{ReservedMemoryMB: 2048, CPUOvercommit: 1})
@@ -104,9 +110,10 @@ func TestResizeOfStoppedMachineUpdatesContainersWithoutAdmission(t *testing.T) {
 
 func TestResizeBeyondHostCapacityIsRejectedWithReason(t *testing.T) {
 	machine := pendingResizeMachine(domain.DevMachineStatusRunning, 4000, 16384, 20)
-	other := domain.DevMachineResourceAllocation{MachineID: uuid.New(), CPUMillis: 2000, MemoryMB: 8192}
+
 	// 20480 MB host - 2048 reserved = 18432 for machines; 8192 is held by another.
-	manager, store, runtime := newResizeManager(machine, HostResources{CPUMillis: 16000, MemoryMB: 20480}, other)
+	manager, store, runtime := newResizeManager(machine, HostResources{CPUMillis: 16000, MemoryMB: 20480})
+	store.usage = repository.CapacityUsage{OtherCPU: 2000, OtherMemory: 8192}
 	processResize(manager, machine, 4)
 	require.Empty(t, runtime.updates, "containers keep their limits")
 	require.Equal(t, []bool{false}, store.finished)
@@ -134,4 +141,16 @@ func TestResizeAppliesAfterNewerLifecycleGeneration(t *testing.T) {
 	processResize(manager, machine, 4)
 	require.Len(t, runtime.updates, 1, "a stale generation does not drop a requested size")
 	require.Equal(t, []bool{true}, store.finished)
+}
+
+func TestResizeReportsDockerFailureWhenRecordingRestorationFails(t *testing.T) {
+	machine := pendingResizeMachine(domain.DevMachineStatusRunning, 4000, 8192, 20)
+	manager, store, runtime := newResizeManager(machine, HostResources{CPUMillis: 16000, MemoryMB: 65536})
+	runtime.updateErr = errors.New("memory limit below current usage")
+	store.restoreCapacityErr = errors.New("reservation write failed")
+	processResize(manager, machine, 4)
+	require.Len(t, runtime.updates, 2)
+	require.Equal(t, "resize_failed", store.failedOperationCode)
+	require.NotNil(t, store.finishFailure)
+	require.Contains(t, *store.finishFailure, runtime.updateErr.Error())
 }

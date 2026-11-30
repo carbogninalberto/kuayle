@@ -492,6 +492,7 @@ func TestFirstMemberPlacesItsPipelineRoot(t *testing.T) {
 			}
 			operation := &domain.DevMachineOperation{ID: uuid.New(), WorkspaceID: machine.WorkspaceID, MachineID: want, Action: domain.DevMachineOpSpawn, Status: "pending", Generation: 1, IdempotencyKey: "spawn:1", MaxAttempts: 3}
 			require.NoError(t, f.env.repository.CreateBundle(domain.WithTaskExecution(f.ctx, task), machine, nil, nil, nil, nil, operation))
+			require.Equal(t, domain.LocalExecutionTargetID, machine.ExecutionTargetID.String())
 		}
 		require.Equal(t, want, res.MachineID)
 		var rootMachine uuid.UUID

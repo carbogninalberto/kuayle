@@ -311,8 +311,8 @@ func checkTemporaryMachineQuota(ctx context.Context, tx *sqlx.Tx, ws uuid.UUID, 
 // that are not yet asked to be deleted.
 func (r *DevMachineRepository) ListExpiredTemporaryMachines(ctx context.Context, now time.Time, limit int) ([]domain.DevMachine, error) {
 	machines := []domain.DevMachine{}
-	err := r.db.SelectContext(ctx, &machines, `SELECT * FROM dev_machines WHERE temporary_expires_at IS NOT NULL AND temporary_expires_at <= $1 AND delete_requested_at IS NULL
- ORDER BY temporary_expires_at LIMIT $2`, now, limit)
+	err := r.db.SelectContext(ctx, &machines, `SELECT * FROM dev_machines WHERE execution_target_id=$3 AND temporary_expires_at IS NOT NULL AND temporary_expires_at <= $1 AND delete_requested_at IS NULL
+ ORDER BY temporary_expires_at LIMIT $2`, now, limit, r.managerTargetID)
 	return machines, err
 }
 

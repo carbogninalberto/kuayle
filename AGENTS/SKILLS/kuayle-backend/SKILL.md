@@ -80,6 +80,9 @@ challenges are consumed before verification, and a session minted by a passkey e
 with that passkey. Test ceremonies with the software authenticator in
 [internal/passkeytest](../../../BE/internal/passkeytest/authenticator.go).
 
+For machine placement and manager queries, follow the [execution target and
+host admission contract](../../../TECHNICAL.md#execution-targets).
+
 For task/runtime work, follow the [agent task contract](../../../BE/docs/agent-tasks.md).
 Keep the [machine-agent instructions](../../../devmachine/common/kuayle-agents.md)
 consistent with the turn prompts and publication contract. Preserve native task
