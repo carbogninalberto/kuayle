@@ -28,7 +28,7 @@ func (f *sudoStoreFake) SudoAllowed(context.Context, uuid.UUID) (bool, error) {
 // created with, so it is not silently started with it either.
 func TestStartingASudoMachineIsRefusedWhenSudoIsNoLongerAllowed(t *testing.T) {
 	for _, action := range []domain.DevMachineOperationAction{domain.DevMachineOpSpawn, domain.DevMachineOpStart} {
-		machine := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), RoutingKey: "0123456789abcdef0123", Status: domain.DevMachineStatusStopped, DesiredStatus: domain.DevMachineStatusRunning, Generation: 1, SudoEnabled: true}
+		machine := &domain.DevMachine{ID: uuid.New(), WorkspaceID: uuid.New(), RoutingKey: "0123456789abcdef0123", Status: domain.DevMachineStatusStopped, DesiredStatus: domain.DevMachineStatusRunning, Generation: 1, SudoEnabled: true, AgentTerminal: true}
 		store := &sudoStoreFake{managerStoreFake: &managerStoreFake{machine: machine, services: []domain.DevMachineService{{ServiceKey: "terminal", ServiceType: "terminal"}}}}
 		runtime := &runtimeFake{}
 		manager := NewManager(store, runtime, agent.NewRegistry(), nil, cryptoutil.DeriveKey("sudo-policy-test"), nil, "test")

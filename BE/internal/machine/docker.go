@@ -729,16 +729,7 @@ func (r *DockerRuntime) removeManagedVolume(ctx context.Context, volumeName stri
 }
 
 func (r *DockerRuntime) RunAgent(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, provider *domain.DevMachineAgentProvider, checkout *domain.DevMachineCheckout, secrets map[string]string, observer *AgentObserver) (*AgentExecution, error) {
-	if machine.DockerNetworkName == nil || machine.WorkspaceVolumeName == nil {
-		return nil, fmt.Errorf("machine runtime resources are unavailable")
-	}
-	if err := r.ensureImage(ctx, provider.ImageRef); err != nil {
-		return nil, err
-	}
-	_, imageEnvironment, err := r.imageConfig(ctx, provider.ImageRef)
-	if err != nil {
-		return nil, err
-	}
+	var err error
 	var argv []string
 	if err = json.Unmarshal(run.CommandArgv, &argv); err != nil || len(argv) == 0 {
 		return nil, fmt.Errorf("invalid agent argv")
@@ -750,6 +741,22 @@ func (r *DockerRuntime) RunAgent(ctx context.Context, machine *domain.DevMachine
 		}
 	}
 	invocationEnvironment, err := agentRuntimeEnvironment(commandOverrides)
+	if err != nil {
+		return nil, err
+	}
+	if run.Execution == "machine" {
+		if provider.IsCustom {
+			return nil, fmt.Errorf("custom provider requires its configured container")
+		}
+		return r.runMachineAgent(ctx, machine, run, checkout, argv, invocationEnvironment, secrets, observer)
+	}
+	if machine.DockerNetworkName == nil || machine.WorkspaceVolumeName == nil {
+		return nil, fmt.Errorf("machine runtime resources are unavailable")
+	}
+	if err := r.ensureImage(ctx, provider.ImageRef); err != nil {
+		return nil, err
+	}
+	_, imageEnvironment, err := r.imageConfig(ctx, provider.ImageRef)
 	if err != nil {
 		return nil, err
 	}
@@ -918,6 +925,15 @@ func closingContainerName(machine *domain.DevMachine, run *domain.DevMachineAgen
 // found by its exact name and checked to belong to the run. The attempt's
 // own container has no suffix and is never removed here.
 func (r *DockerRuntime) RemoveClosingContainer(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, suffix string) error {
+	if run.Execution == "machine" {
+		if suffix != closingSuffix {
+			return fmt.Errorf("invalid closing phase")
+		}
+		closing := *run
+		closing.ContainerSuffix = suffix
+		_, err := r.execOutput(ctx, "kuayle-"+machine.RoutingKey+"-terminal", []string{machineAgent, "stop", machineAgentPhase(&closing)})
+		return err
+	}
 	if suffix == "" {
 		return fmt.Errorf("a closing container has a suffix")
 	}
@@ -1238,6 +1254,12 @@ func (r *DockerRuntime) CancelAgent(ctx context.Context, run *domain.DevMachineA
 	}
 	var cleanupErrors []error
 	for _, item := range containers.Items {
+		if run.Execution == "machine" && item.Labels["com.kuayle.service"] == "terminal" && ownedByMachine(item.Labels, run.MachineID) && item.Labels["com.kuayle.workspace-id"] == run.WorkspaceID.String() {
+			if err := r.stopMachineAgentGroups(ctx, item, run); err != nil {
+				cleanupErrors = append(cleanupErrors, err)
+			}
+			continue
+		}
 		if item.Labels["com.kuayle.agent-run-id"] != run.ID.String() {
 			continue
 		}
@@ -1637,14 +1659,18 @@ func (r *DockerRuntime) ensureService(ctx context.Context, machine *domain.DevMa
 // limits a container of serviceType gets; docker reports whether the machine
 // runs a Docker daemon, which takes dockerShare itself.
 //
-// Every machine runs the terminal (the developer container), the egress
-// proxy and, when enabled, a Docker daemon beside its agent containers: agent
-// 50, terminal 40 and egress 5. With a daemon (40%) the agent and terminal get
-// 35% each: the shares are ceilings, not reservations, and the terminal is
-// where people run CLIs by hand, so it is not squeezed below the agent.
-func containerSharePercent(_ *domain.DevMachine, serviceType string, docker bool) int64 {
+// Agent-capable terminals share one ceiling across the owner's workloads.
+// Allow 5% for egress and 40% for the optional Docker daemon. Separate
+// workload containers retain their existing ceilings.
+func containerSharePercent(machine *domain.DevMachine, serviceType string, docker bool) int64 {
 	switch serviceType {
 	case "terminal":
+		if machine.AgentTerminal && machine.SudoEnabled {
+			if docker {
+				return 55
+			}
+			return 90
+		}
 		if docker {
 			return 35
 		}
@@ -1740,7 +1766,7 @@ func (r *DockerRuntime) secureHostConfig(machine *domain.DevMachine, serviceType
 		memory = 128 * 1024 * 1024
 	}
 	pids := int64(machine.PidsLimit) * fraction / 100
-	if serviceType == "agent" {
+	if serviceType == "agent" || (serviceType == "terminal" && machine.AgentTerminal) {
 		pids = min(int64(machine.PidsLimit), max(pids, agentMinimumPids))
 	} else if serviceType == "terminal" {
 		pids = max(pids, buildMinimumPids)
@@ -2137,6 +2163,9 @@ func (r *DockerRuntime) clearSecretFiles(ctx context.Context, containerID string
 // (domain.ProfileFiles) into the run's home as the agent user. Only the paths
 // ProfileFiles produces are accepted.
 func (r *DockerRuntime) writeProfileFiles(ctx context.Context, containerID string, raw json.RawMessage) error {
+	return r.writeProfileFilesInHome(ctx, containerID, raw, "/home/kuayle")
+}
+func (r *DockerRuntime) writeProfileFilesInHome(ctx context.Context, containerID string, raw json.RawMessage, home string) error {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -2148,7 +2177,7 @@ func (r *DockerRuntime) writeProfileFiles(ctx context.Context, containerID strin
 		if !domain.ValidProfileFilePath(file.Path) {
 			return fmt.Errorf("invalid agent profile file path")
 		}
-		if err := r.execWithInput(ctx, containerID, []string{"/bin/sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "kuayle-profile-file", file.Path}, file.Content); err != nil {
+		if err := r.execWithInput(ctx, containerID, []string{"/bin/sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "kuayle-profile-file", home + strings.TrimPrefix(file.Path, "/home/kuayle")}, file.Content); err != nil {
 			return fmt.Errorf("write agent profile file: %w", err)
 		}
 	}

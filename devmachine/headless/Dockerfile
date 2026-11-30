@@ -52,7 +52,7 @@ COPY common/tmux.conf /etc/tmux.conf
 # Passwordless sudo for the machine user takes effect in agent attempts,
 # checks, previews, tools and commands, which run without no-new-privileges
 # so agents can install the system packages a project needs; the developer
-# terminal stays inert unless the workspace allows sudo (allow_sudo). See
+# terminal also allows sudo on machines provisioned for built-in agents. See
 # TECHNICAL.md "Sudo in machines".
 ARG SECURITY_REFRESH=initial
 RUN rm -f /usr/bin/pebble \
@@ -114,6 +114,7 @@ RUN rm -f /usr/bin/pebble \
 # workspace volume, ahead of the image's CLIs on PATH, so they work without sudo.
 # /etc/npmrc is npm's global config (projects and ~/.npmrc override it); it lets
 # Claude Code's install script fetch its native binary, as the image build does.
+COPY --chmod=0755 common/kuayle-machine-agent /usr/local/bin/kuayle-machine-agent
 USER 1000:1000
 ENV HOME=/home/kuayle \
     LANG=en_US.UTF-8 \

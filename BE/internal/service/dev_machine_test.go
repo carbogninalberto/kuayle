@@ -211,6 +211,7 @@ func TestCreateAgentRunPointsCodexAtTheModelServer(t *testing.T) {
 	require.Contains(t, argv, `model_providers.kuayle.base_url="https://api.deepseek.com"`)
 	require.Contains(t, argv, `model_reasoning_effort="none"`)
 	require.JSONEq(t, `{}`, string(run.CommandEnvironment))
+	require.Equal(t, "container", run.Execution)
 	require.Equal(t, "deepseek-v4-pro", run.Model)
 	require.Equal(t, "off", run.Thinking)
 	require.Equal(t, store.modelServers[0].ID, *run.ModelServerID)
@@ -228,6 +229,37 @@ func TestCreateAgentRunPointsCodexAtTheModelServer(t *testing.T) {
 		Prompt: "Implement it", MaxRuntimeSeconds: 30, ModelServerID: &anthropicOnly.ID,
 	}, uuid.New())
 	require.ErrorIs(t, err, ErrInvalidMachineInput, "Codex needs an OpenAI-compatible server")
+}
+
+func TestBuiltInAgentExecutionBackend(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode              string
+		terminal, sudo, allowed bool
+		want                    string
+	}{
+		{"autonomous", "autonomous", true, true, true, "machine"},
+		{"interactive", "interactive", true, true, true, "container"},
+		{"sudo disabled", "autonomous", true, false, false, "container"},
+		{"sudo revoked", "autonomous", true, true, false, "container"},
+		{"sudo enabled after provisioning", "autonomous", true, false, true, "container"},
+		{"without agent terminal", "autonomous", false, true, true, "container"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, machine, owner := uuid.New(), uuid.New(), uuid.New()
+			policy := testPolicy(ws)
+			policy.AllowSudo = tc.allowed
+			policy.AllowedProviders = json.RawMessage(`["opencode"]`)
+			store := &devMachineStoreFake{policy: policy,
+				machine:       &domain.DevMachine{ID: machine, WorkspaceID: ws, CreatedByUserID: &owner, AgentTerminal: tc.terminal, SudoEnabled: tc.sudo, Status: "running", DesiredStatus: "running"},
+				agentProvider: &domain.DevMachineAgentProvider{ProviderID: "opencode", Enabled: true, RequiredSecrets: json.RawMessage(`[]`), Config: json.RawMessage(`{}`)},
+			}
+			s := newTestDevMachineService(store)
+			s.agents = agent.NewRegistry(agent.NewOpenCodeProvider(""))
+			run, err := s.createAgentRun(context.Background(), ws, machine, owner, dto.CreateAgentRunRequest{UseRootWorkspace: true, PushBranch: dmBoolPtr(false), Provider: "opencode", Mode: tc.mode, Prompt: "Test the change"}, uuid.New())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, run.Execution)
+		})
+	}
 }
 
 func TestCreateAgentRunClaudeOverrideStoresNonSecretEnvironment(t *testing.T) {

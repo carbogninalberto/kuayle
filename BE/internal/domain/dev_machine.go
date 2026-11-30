@@ -141,6 +141,7 @@ type DevMachine struct {
 	PidsLimit            int              `json:"pids_limit" db:"pids_limit"`
 	MaxTasks             *int             `json:"max_tasks" db:"max_tasks"` // own agent task limit; nil follows the policy's task_machine_max_tasks
 	RepositoryAffinityID *uuid.UUID       `json:"repository_affinity_id,omitempty" db:"repository_affinity_id"`
+	AgentTerminal        bool             `json:"agent_terminal" db:"agent_terminal"`
 	SudoEnabled          bool             `json:"sudo_enabled" db:"sudo_enabled"` // the workspace allowed sudo at creation
 	DeleteRequestedAt    *time.Time       `json:"delete_requested_at,omitempty" db:"delete_requested_at"`
 	DockerNetworkName    *string          `json:"docker_network_name,omitempty" db:"docker_network_name"`
@@ -347,6 +348,7 @@ type DevMachineOperation struct {
 }
 
 type DevMachineAgentRun struct {
+	Execution              string                   `json:"execution" db:"execution"`
 	EncryptedOutputSecrets *string                  `json:"-" db:"encrypted_output_secrets"`
 	TaskID                 *uuid.UUID               `json:"task_id,omitempty" db:"task_id"`
 	ID                     uuid.UUID                `json:"id" db:"id"`

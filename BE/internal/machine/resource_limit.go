@@ -154,10 +154,17 @@ func memoryLimitMessage(service string, limitBytes int64, machineMemory, taskMac
 // recordRunMemoryLimit explains an agent or check exit after an
 // out-of-memory kill and keeps it on the machine; empty when none happened.
 func (m *Manager) recordRunMemoryLimit(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, service string, execution *AgentExecution) string {
-	if execution == nil || !execution.OOMKilled {
+	if execution == nil || (!execution.OOMKilled && !(service == "agent" && run.Execution == "machine" && execution.ExitCode == 137)) {
 		return ""
 	}
 	message := memoryLimitMessage(service, execution.MemoryLimitBytes, execution.MachineMemory, run.TaskID != nil)
+	if service == "agent" && run.Execution == "machine" && !execution.OOMKilled {
+		current, err := m.store.GetAgentRunInternal(ctx, run.ID)
+		if err == nil && current != nil && (current.Status == domain.DevMachineAgentRunStatusCancelled || current.Status == domain.DevMachineAgentRunStatusTimeout) {
+			return ""
+		}
+		message = "The agent process was killed (exit 137). Memory is shared by the machine terminal and its agents. The kernel may have stopped this process under memory pressure."
+	}
 	if err := m.store.RecordResourceLimit(ctx, machine.ID, domain.DevMachineResourceLimitMemory, message); err != nil {
 		log.WithField("machine_id", machine.ID).WithError(err).Warn("memory limit could not be recorded")
 	}

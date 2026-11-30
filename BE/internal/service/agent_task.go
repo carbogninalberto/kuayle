@@ -621,6 +621,9 @@ func (r *devMachineTaskRuntime) Prepare(ctx context.Context, task *domain.AgentT
 			// The reservation describes the task's machine even when it waits
 			// for a free task slot.
 			task.MachineID, task.ReservedMachineID = nil, reservation.ReservedID
+			if reservation.CheckoutID != uuid.Nil {
+				task.CheckoutID = reservation.CheckoutID
+			}
 			if reservation.MachineID != uuid.Nil {
 				machineID := reservation.MachineID
 				task.MachineID = &machineID
@@ -634,10 +637,8 @@ func (r *devMachineTaskRuntime) Prepare(ctx context.Context, task *domain.AgentT
 		}
 		return err
 	}
-	if task.MachineID == nil || *task.MachineID == task.ReservedMachineID {
-		if err = reserve(); err != nil {
-			return false, err
-		}
+	if err = reserve(); err != nil {
+		return false, err
 	}
 	machine, err := s.store.GetMachineForUser(ctx, task.WorkspaceID, *task.MachineID, task.CreatorID)
 	if err != nil {
@@ -703,6 +704,17 @@ func (r *devMachineTaskRuntime) Prepare(ctx context.Context, task *domain.AgentT
 		return false, nil
 	default:
 		return false, ErrInvalidOperation
+	}
+	if machine.AgentTerminal && machine.SudoEnabled {
+		services, err := s.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, svc := range services {
+			if svc.ServiceType == "terminal" && svc.ImageRef == "" {
+				return false, nil
+			}
+		}
 	}
 	refresh, err := r.checkoutRefresh(ctx, *task)
 	if err != nil {
@@ -850,7 +862,7 @@ func (r *devMachineTaskRuntime) Attempt(ctx context.Context, task domain.AgentTa
 		if err != nil {
 			return nil, err
 		}
-		prompt = assembly.apply(domain.PromptSourceMessages, withLiveMessages(prompt, live))
+		prompt = assembly.apply(domain.PromptSourceMessages, withLiveMessages(prompt, liveInboxInShell, live))
 	}
 	bundle := &domain.AgentProfileBundle{}
 	lessons := ""
@@ -1252,11 +1264,10 @@ func oneLine(value string, limit int) string {
 }
 
 // withQA tells an implementing attempt how the reviewer will try the change.
-// Attempts run in a temporary container whose servers stop with the run, so
-// the reviewer starts the app from the task or from the machine terminal.
+// The reviewer starts the app from the task or from the machine terminal.
 // Kuayle never starts the preview by itself.
 func withQA(prompt string, task domain.AgentTask) string {
-	line := "Manual QA: this attempt runs in a temporary container, so servers you start stop when it ends. To let the reviewer try the app, say in your final summary how to start it (command and port) and what to test; from the machine's terminal they can expose it with the kuayle-qa skill (run `kuayle-ports`)."
+	line := "Manual QA instructions should give the reviewer the command and port to start the app after this attempt ends. Explain what to test and how to expose it from the machine terminal with the kuayle-qa skill (run `kuayle-ports`)."
 	if len(previewCommand(task)) > 0 {
 		line = "Manual QA: after you finish, the reviewer can start the project's preview command in this worktree with $PORT and HOST=0.0.0.0 set to open the app; keep it working, and say in your final summary what to test (see the kuayle-qa skill)."
 	}
@@ -1273,7 +1284,7 @@ func withContract(prompt string, task domain.AgentTask, related []domain.Related
 	prompt = withPullRequestFile(prompt)
 	prompt += "\n\nBefore finishing, run the tests relevant to your change. In your summary, say what you ran and what you skipped."
 	prompt = withOutbox(prompt, related)
-	prompt = withLiveChannel(prompt)
+	prompt = withLiveChannel(prompt, liveInboxInShell)
 	return prompt
 }
 

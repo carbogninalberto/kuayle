@@ -348,8 +348,9 @@ func (r *DevMachineRepository) NoteNotebookNotCollected(ctx context.Context, run
 // own session, for what is missing (the closing continuation) and reports
 // whether this call was the first: an attempt is asked once, also across a
 // manager restart.
-func (r *DevMachineRepository) MarkClosingAsked(ctx context.Context, runID uuid.UUID) (bool, error) {
-	result, err := r.db.ExecContext(ctx, `UPDATE dev_machine_agent_runs SET closing_asked_at=now() WHERE id=$1 AND closing_asked_at IS NULL`, runID)
+func (r *DevMachineRepository) MarkClosingAsked(ctx context.Context, runID uuid.UUID, snapshot string) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE dev_machine_agent_runs SET closing_asked_at=now(),
+ encrypted_output_secrets=COALESCE(NULLIF($2,''), encrypted_output_secrets) WHERE id=$1 AND closing_asked_at IS NULL`, runID, snapshot)
 	if err != nil {
 		return false, err
 	}

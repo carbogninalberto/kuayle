@@ -187,6 +187,8 @@ func TestAgentTasksReserveMachinesAndFenceActualDispatch(t *testing.T) {
 	c, err := NewConversationRepository(db).OpenIssue(ctx, ws, issue)
 	require.NoError(t, err)
 	machine := fixture.insertMachine(t, domain.DevMachineStatusRunning, domain.DevMachineStatusRunning)
+	_, err = db.Exec(`UPDATE dev_machines SET agent_terminal=true,sudo_enabled=true WHERE id=$1`, machine)
+	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO dev_machine_agent_providers(machine_id,provider_id,display_name,image_ref) VALUES($1,'codex','Codex','test.invalid/codex:fixture')`, machine)
 	require.NoError(t, err)
 	repo := NewAgentTaskRepository(db)
@@ -202,7 +204,7 @@ func TestAgentTasksReserveMachinesAndFenceActualDispatch(t *testing.T) {
 	}
 	// With one task per machine, the workspace reservation prevents both tasks
 	// choosing the same idle runtime.
-	_, err = db.Exec(`UPDATE dev_machine_workspace_policies SET task_machine_max_tasks=1 WHERE workspace_id=$1`, ws)
+	_, err = db.Exec(`UPDATE dev_machine_workspace_policies SET task_machine_max_tasks=1,allow_sudo=true WHERE workspace_id=$1`, ws)
 	require.NoError(t, err)
 	chosen := make(chan uuid.UUID, 2)
 	waited := make(chan struct{}, 2)
@@ -234,8 +236,14 @@ func TestAgentTasksReserveMachinesAndFenceActualDispatch(t *testing.T) {
 	var task domain.AgentTask
 	require.NoError(t, db.Get(&task, `SELECT * FROM agent_tasks WHERE machine_id=$1`, machine))
 	dispatch := domain.WithTaskExecution(ctx, task)
-	run := &domain.DevMachineAgentRun{ID: task.RunID, WorkspaceID: ws, MachineID: machine, IssueID: &issue, RequestedByUserID: &user, ProviderID: "codex", Mode: "autonomous", Status: domain.DevMachineAgentRunStatusQueued, Prompt: "Implement issue", AcceptanceCriteria: []byte(`[]`), AllowedCommands: []byte(`[]`), ForbiddenPaths: []byte(`[]`), AllowedSecrets: []byte(`[]`), CommandArgv: []byte(`["codex","exec","fixture"]`), MaxRuntimeSeconds: 60}
+	run := &domain.DevMachineAgentRun{Execution: "machine", ID: task.RunID, WorkspaceID: ws, MachineID: machine, IssueID: &issue, RequestedByUserID: &user, ProviderID: "codex", Mode: "autonomous", Status: domain.DevMachineAgentRunStatusQueued, Prompt: "Implement issue", AcceptanceCriteria: []byte(`[]`), AllowedCommands: []byte(`[]`), ForbiddenPaths: []byte(`[]`), AllowedSecrets: []byte(`[]`), CommandArgv: []byte(`["codex","exec","fixture"]`), MaxRuntimeSeconds: 60}
 	op := &domain.DevMachineOperation{ID: uuid.New(), WorkspaceID: ws, MachineID: machine, Action: domain.DevMachineOpRunAgent, Status: domain.DevMachineOpStatusPending, Generation: 1, IdempotencyKey: "run-agent:" + run.ID.String(), RequestedByUserID: &user, MaxAttempts: 3}
+	// Recheck the policy if it changes between selection and dispatch.
+	_, err = db.Exec(`UPDATE dev_machine_workspace_policies SET allow_sudo=false WHERE workspace_id=$1`, ws)
+	require.NoError(t, err)
+	require.ErrorIs(t, fixture.repository.CreateAgentRun(dispatch, run, op), ErrAgentTaskUnauthorized)
+	_, err = db.Exec(`UPDATE dev_machine_workspace_policies SET allow_sudo=true WHERE workspace_id=$1`, ws)
+	require.NoError(t, err)
 	require.NoError(t, fixture.repository.CreateAgentRun(dispatch, run, op))
 	_, err = db.Exec(`DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2`, ws, user)
 	require.NoError(t, err)
@@ -247,7 +255,7 @@ func TestAgentTasksReserveMachinesAndFenceActualDispatch(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, fixture.repository.UpdateAgentRunStarted(context.Background(), run.ID))
 
-	service := &domain.DevMachineService{ID: uuid.New(), WorkspaceID: ws, MachineID: machine, AgentRunID: &run.ID, ServiceType: "agent", ServiceKey: "agent-" + run.ID.String(), ContainerName: "test-agent", ImageRef: "test", InternalHost: "agent", InternalPort: 8080, Status: "pending", HealthStatus: "unknown"}
+	service := &domain.DevMachineService{ID: uuid.New(), WorkspaceID: ws, MachineID: machine, ServiceType: "terminal", ServiceKey: "terminal", ContainerName: "test-terminal", ImageRef: "test", InternalHost: "agent", InternalPort: 8080, Status: "pending", HealthStatus: "unknown"}
 	require.NoError(t, fixture.repository.CreateRuntimeService(ctx, service))
 	chunk := &domain.DevMachineLogChunk{WorkspaceID: ws, MachineID: machine, AgentRunID: &run.ID, ServiceID: &service.ID, Stream: "stdout", Sequence: 1, Content: "working\n"}
 	events := []domain.DevMachineEvent{{EventType: "tool.started", Payload: []byte(`{"name":"test"}`)}}
@@ -411,6 +419,8 @@ func TestReservationReusesAnIdleMachineWithADifferentAgent(t *testing.T) {
 	c, err := NewConversationRepository(db).OpenIssue(ctx, ws, issue)
 	require.NoError(t, err)
 	machine := fixture.insertMachine(t, domain.DevMachineStatusRunning, domain.DevMachineStatusRunning)
+	_, err = db.Exec(`UPDATE dev_machines SET agent_terminal=true WHERE id=$1`, machine)
+	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO dev_machine_agent_providers(machine_id,provider_id,display_name,image_ref) VALUES($1,'codex','Codex','test.invalid/codex:fixture')`, machine)
 	require.NoError(t, err)
 	repo := NewAgentTaskRepository(db)
@@ -492,7 +502,7 @@ func TestReservationReusesTheCreatorsRunningIdleMachine(t *testing.T) {
 	running := func(activity string) uuid.UUID {
 		t.Helper()
 		id := fixture.insertMachine(t, domain.DevMachineStatusRunning, domain.DevMachineStatusRunning)
-		_, err := db.Exec(`UPDATE dev_machines SET last_activity_at=now()-$2::interval WHERE id=$1`, id, activity)
+		_, err := db.Exec(`UPDATE dev_machines SET agent_terminal=true,last_activity_at=now()-$2::interval WHERE id=$1`, id, activity)
 		require.NoError(t, err)
 		return id
 	}
@@ -554,7 +564,7 @@ func TestReservationReusesTheCreatorsRunningIdleMachine(t *testing.T) {
 
 	// The workspace policy must still allow the machine.
 	exec(`UPDATE dev_machines SET sudo_enabled=true WHERE id=$1`, recent)
-	require.Equal(t, older, reserve(), "a sudo machine is not reused once sudo is disallowed")
+	require.Equal(t, older, reserve(), "placement skips a sudo-enabled task terminal after the workspace disallows sudo")
 	exec(`UPDATE dev_machine_workspace_policies SET allow_sudo=true WHERE workspace_id=$1`, ws)
 	require.Equal(t, recent, reserve())
 	exec(`INSERT INTO dev_machine_services(workspace_id,machine_id,service_key,service_type,container_name,image_ref,internal_host,internal_port) VALUES($1,$2,'docker','docker','fixture-docker','docker:fixture','docker',2376)`, ws, recent)

@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,6 +120,7 @@ func fakeAgentDaemon(inspect func(*http.Request) (string, int), creates *atomic.
 func TestRunAgentReportsAContainerThatIsGone(t *testing.T) {
 	now := time.Now()
 	machine, run := testAgentRunFixture(&now)
+	run.Execution = "container"
 	var creates atomic.Int32
 	server := fakeAgentDaemon(func(*http.Request) (string, int) {
 		return "", http.StatusNotFound
@@ -150,6 +152,20 @@ func TestRunAgentCreatesARunThatNeverStarted(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrAgentContainerGone)
 	require.Positive(t, creates.Load(), "an attempt that never started is created")
+}
+
+func TestCustomAgentUsesItsContainer(t *testing.T) {
+	machine, run := testAgentRunFixture(nil)
+	run.Execution = "container"
+	var creates atomic.Int32
+	server := fakeAgentDaemon(func(*http.Request) (string, int) { return "", http.StatusNotFound }, &creates)
+	defer server.Close()
+	docker, err := client.New(client.WithHost(server.URL), client.WithAPIVersion("1.52"))
+	require.NoError(t, err)
+	defer docker.Close()
+	_, err = (&DockerRuntime{client: docker}).RunAgent(context.Background(), machine, run, &domain.DevMachineAgentProvider{IsCustom: true, ImageRef: "custom:fixture"}, nil, nil, nil)
+	require.Error(t, err)
+	require.Positive(t, creates.Load())
 }
 
 // A manager that finds an already exited container marks the execution as one
@@ -439,4 +455,72 @@ func TestPreUpgradeValidationOnlyCleansUpItsRun(t *testing.T) {
 	require.NoError(t, manager.processOperation(t.Context(), operation))
 	require.Zero(t, runtime.calls)
 	require.Equal(t, 1, runtime.agentCancellations)
+}
+
+func TestGoneFollowerSkipsCancelledRun(t *testing.T) {
+	store, runtime, manager, id := restartRunFixture(t)
+	store.agentRun.Execution = "machine"
+	store.services = []domain.DevMachineService{{ServiceType: "terminal"}}
+	runtime.onRunAgent = func(context.Context, *AgentObserver) (*AgentExecution, error) {
+		cancelled := *store.agentRun
+		cancelled.Status = domain.DevMachineAgentRunStatusCancelled
+		store.agentRun = &cancelled
+		return nil, ErrAgentContainerGone
+	}
+	require.NoError(t, manager.runAgent(context.Background(), store.machine, restartOperation(store, id)))
+	require.Nil(t, store.completedRun)
+	require.Zero(t, manager.agentRunsCompleted.Load())
+	for _, event := range store.events {
+		require.NotEqual(t, "agent_run.completed", event.EventType)
+	}
+}
+
+func TestManagerRetriesRecordingMachineStartWithoutPreparingOrLaunchingAgain(t *testing.T) {
+	store, runtime, manager, id := restartRunFixture(t)
+	run, machine := store.agentRun, store.machine
+	owner := uuid.New()
+	run.Execution, run.Status, run.RequestedByUserID = "machine", domain.DevMachineAgentRunStatusStarting, &owner
+	machine.CreatedByUserID, machine.SudoEnabled, machine.AgentTerminal = &owner, true, true
+	store.services = []domain.DevMachineService{{ServiceType: "terminal"}}
+	daemon := &machineExecFake{machine: machine, claimed: map[string]string{}}
+	realRuntime := &DockerRuntime{client: daemon}
+	prepared := 0
+	runtime.onRunAgent = func(ctx context.Context, observer *AgentObserver) (*AgentExecution, error) {
+		prepare := observer.PrepareCheckout
+		observer.PrepareCheckout = func() { prepared++; prepare() }
+		return realRuntime.runMachineAgent(ctx, machine, run, nil, []string{"codex"}, nil, nil, observer)
+	}
+	stall := errors.New("temporary database failure")
+	store.updateAgentRunStarted = func() error { return stall }
+	op := restartOperation(store, id)
+	require.ErrorIs(t, manager.runAgent(t.Context(), machine, op), stall)
+	require.Nil(t, store.completedRun)
+	require.Nil(t, run.StartedAt)
+	store.updateAgentRunStarted = nil
+	require.NoError(t, manager.runAgent(t.Context(), machine, op))
+	require.NotNil(t, store.completedRun)
+	require.Equal(t, 1, daemon.starts)
+	require.Equal(t, 1, prepared)
+}
+
+type cancelDuringOrphanCleanup struct {
+	*runtimeFake
+	store *managerStoreFake
+}
+
+func (r *cancelDuringOrphanCleanup) CancelAgent(context.Context, *domain.DevMachineAgentRun) error {
+	cancelled := *r.store.agentRun
+	cancelled.Status = domain.DevMachineAgentRunStatusCancelled
+	r.store.agentRun = &cancelled
+	return nil
+}
+
+func TestCancellationDuringOrphanCleanupWinsCompletion(t *testing.T) {
+	store, runtime, manager, _ := restartRunFixture(t)
+	manager.runtime = &cancelDuringOrphanCleanup{runtime, store}
+	run := *store.agentRun
+	require.NoError(t, manager.completeOrphanedRun(t.Context(), store.machine, &run))
+	require.Nil(t, store.completedRun)
+	require.Zero(t, manager.agentRunsCompleted.Load())
+	require.Empty(t, store.events)
 }

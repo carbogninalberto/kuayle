@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -310,6 +311,8 @@ func (s *DevMachineService) create(ctx context.Context, workspaceID, userID uuid
 	if err != nil {
 		return nil, nil, err
 	}
+	_, taskMachine := domain.TaskExecutionFromContext(ctx)
+	machine.AgentTerminal = temporary == nil && (taskMachine || slices.ContainsFunc(providers, func(p domain.DevMachineAgentProvider) bool { return !p.IsCustom && p.Enabled }))
 	services := s.buildServices(machine)
 	if policy.AllowDocker && temporary == nil {
 		services = append(services, newService(machine.WorkspaceID, machine.ID, dockerServiceType, dockerServiceType,
@@ -1454,6 +1457,10 @@ func (s *DevMachineService) createAgentRun(ctx context.Context, workspaceID, mac
 		NativeSessionID: nativeSession, ProfileFiles: profileFiles,
 		NotebookRequired: req.NotebookRequired, WorktreeReadOnly: req.WorktreeReadOnly,
 	}
+	run.Execution = "container"
+	if req.Mode == "autonomous" && !registered.IsCustom && policy.AllowSudo && machine.SudoEnabled && machine.AgentTerminal {
+		run.Execution = "machine"
+	}
 	run.AllowedSecrets, _ = json.Marshal(req.AllowedSecrets)
 	if req.Session != nil && req.Mode == "autonomous" {
 		// The command of the closing continuation, which continues this
@@ -2236,9 +2243,7 @@ func (s *DevMachineService) machineSecretValues(ctx context.Context, workspaceID
 		if err != nil {
 			return nil, err
 		}
-		for _, value := range snapshot.Redactions {
-			values = append(values, value)
-		}
+		values = append(values, snapshot.RedactionValues()...)
 	}
 	return values, nil
 }

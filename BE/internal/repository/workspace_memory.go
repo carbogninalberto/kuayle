@@ -142,9 +142,7 @@ func (store *DevMachineRepository) MachineSecretValues(ctx context.Context, ws, 
 		if err != nil {
 			return nil, err
 		}
-		for _, value := range snapshot.Redactions {
-			values = append(values, value)
-		}
+		values = append(values, snapshot.RedactionValues()...)
 	}
 	return values, nil
 }

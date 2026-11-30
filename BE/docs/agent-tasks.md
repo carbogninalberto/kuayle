@@ -504,7 +504,7 @@ Autonomous agents cannot answer permission prompts, and their own sandboxes
 conflict with the container. The container is the boundary: the agent-class
 [sudo relaxation](../../TECHNICAL.md#sudo-in-machines) (root via `sudo`, Docker's
 default capabilities minus `NET_RAW`, never privileged), the egress proxy, and
-only the task's checkout and credentials.
+one owner's terminal, worktrees, processes and credentials. The task creator (automation owner for scheduled work) owns the machine. The manager authorizes each credential snapshot separately. A sibling agent with sudo can read it.
 
 - **Codex** runs with `sandbox_mode="danger-full-access"` and
   `approval_policy="never"`. Its workspace-write sandbox uses bubblewrap, which
@@ -530,12 +530,24 @@ Docker's bundled init (`HostConfig.Init`, tini) as PID 1: the agent CLIs do not 
 as a `git` child of a tool run, and those zombies count against the container's
 PID limit until the run crashes at it.
 
-An autonomous attempt's home and `/tmp` are small tmpfs mounts (512 MiB and
-256 MiB), so its temporary files, caches, and XDG data and state
-(`XDG_DATA_HOME`, `XDG_STATE_HOME`) go to the attempt's run directory
-`/workspace/.kuayle/tmp/agent-<run>` on the workspace volume
-(`BE/internal/machine/run_tmp.go`), recreated when the container starts and
-removed by the manager once the attempt ends. OpenCode keeps its SQLite
+An autonomous built-in attempt can execute as UID 1000 in the recorded checkout of a sudo-enabled agent terminal while the workspace allows sudo. The manager
+persists its backend at dispatch (`execution=machine`), claims a Docker exec ID
+on the workspace volume, and starts `kuayle-machine-agent` with the existing
+runner, invocation and per-run exec environment. The main and closing phases
+have distinct 0700 directories under `/workspace/.kuayle/tmp/agent-<run>`,
+including HOME, caches, raw stdout/stderr and an atomic exit receipt.
+A manager handover replays those files from zero through the existing redaction,
+event and usage parser. An interrupted stream continues from its byte offsets
+within the same lease. Settlement requires the recorded exit and both complete
+streams. The manager then removes the run directory, including root-owned files. If the terminal is stopped or paused, the next start collects its settled journals. A missing process with
+no receipt for the launched main phase is a platform interruption. The worker can retry
+with a fresh run ID under its normal three-retry limit. A pre-launch infrastructure
+failure retries the same phase. Reattachment skips checkout preparation. If a
+closing exec disappears, the main result stands and any outstanding closing asks
+remain unanswered.
+
+Interactive runs, runs without a workspace-approved sudo agent terminal, custom providers and rows created before migration 217 use
+`execution=container`, Docker log replay and the container secret handoff. OpenCode keeps its SQLite
 database (its sessions), logs and other state in `opencode/` under the data
 and state directories; on the home tmpfs they filled it and runs failed with
 `database or disk is full` (KUA-187). A task attempt links those two
@@ -627,7 +639,7 @@ only when it was recorded on the task's current machine. Reopening while that
 session is still open returns a new ticket for it, so the user attaches to the
 same Claude Code instead of starting a second writer on the transcript.
 `kuayle-terminal-session` runs `kuayle-task-claude` for these names: it points
-`CLAUDE_CONFIG_DIR` at `~/.kuayle/claude-tasks/<task>` in the in-memory home,
+`CLAUDE_CONFIG_DIR` at `~/.kuayle/claude-tasks/<task>` in the private home,
 whose `projects/` links to the task's transcripts and whose
 `.credentials.json` links to the user's own `~/.claude/.credentials.json`;
 the owner's saved token comes from the terminal sign-ins (see TECHNICAL.md,
@@ -1264,7 +1276,7 @@ Retried task-owned machines resume through existing lifecycle policy checks and
 task fencing. A task keeps the machine it was given; when it has none,
 reservation uses a running machine of its creator before creating a new task
 machine: same workspace, not temporary or being deleted, still allowed by the
-enabled policy (sudo and Docker machines only while those stay allowed),
+enabled policy (a Docker service requires Docker permission and a sudo-enabled terminal requires sudo permission),
 without the user's own agent session or a queued lifecycle, check, tool or
 command operation,
 and working on fewer other active tasks than the machine's own `max_tasks`, or
@@ -1289,9 +1301,7 @@ chosen, since their user paused or stopped them. The full rule is in
 has its own checkout, branch and session directory; attempt creation re-checks
 the limit under the machine lock, so tasks on a shared machine run their
 attempts and publications side by side while checks and tool runs
-still wait for a machine without agent work. Agent attempt and check containers
-of tasks sharing a machine split the agent memory share between them (at least
-1 GB each; CPU and PID limits are not split), see
+still wait for a machine without agent work. Machine-backed attempts share the terminal memory ceiling. Container-backed agent and check workloads retain individual ceilings. See
 [Resource Limits and Quotas](../../TECHNICAL.md#resource-limits-and-quotas). Preparation starts the task's own machine when its
 user paused or stopped it, and waits for a start already requested. Each start
 is keyed by task, task generation and machine generation, so a machine paused
@@ -1367,14 +1377,13 @@ and durable cancellation retain responsibility for physical cleanup.
 ### Machine manager restarts
 
 On SIGTERM the manager stops leasing operations and stops following running
-agent attempts and manual checks without stopping their containers: they keep working on the host, each
+agent attempts and manual checks. Their processes keep working on the host. Each
 follower hands its operation back with `DeferOperation` and error code
 `manager_restart`, and this counts no attempt. A check keeps its compose
 services, and its time limit still counts from when it started. A stopping
-manager starts no new agent, check or closing-continuation container: a closing
+manager hands active execs and their journals to its successor. A closing
 continuation that has not started is handed over before the attempt is marked
-as asked, so the next manager asks. Other operations in progress (a closing
-continuation already running, a publication, lifecycle work) get a drain
+as asked, so the next manager asks. Other operations in progress (a container-backed closing continuation, a publication, lifecycle work) get a drain
 period, `DEV_MACHINE_SHUTDOWN_DRAIN_SECONDS` (default 90 seconds; 0 stops at
 once). After the drain, the manager cancels outstanding work and hands it
 back. An interrupted [assistant command](conversations.md#commands-and-temporary-machines)
@@ -1382,8 +1391,7 @@ ends as failed so that one approval runs the command only once.
 Compose gives the manager a `stop_grace_period` of 150s, which leaves a minute
 after the drain for those cleanups.
 
-The next manager leases the operation at once and re-adopts the run or check:
-it finds the container by name, replays its log from the start (stored lines
+The next manager leases the operation and follows the recorded backend. It replays each exec phase from its journal. For container-backed work it finds the container by name, replays its log from the start (stored lines
 are de-duplicated) and waits for it to exit, then records the result as usual.
 A manager killed without a graceful stop leaves the same handover to the
 two-minute operation lease. An unobserved exit is not a guess: a run whose
@@ -1409,7 +1417,7 @@ JSON responses. Native output uses escaped/multiline and longest-first secret
 redaction. An active legacy attempt without a usable snapshot is stopped; recovery never guesses
 which credentials its container received.
 
-Docker logs are followed while the native process runs. Waiting for process exit
+Docker logs (container runs) or the phase log files (machine runs) are followed while the native process runs. Waiting for process exit
 cannot block handling an output-storage failure. Cancellation or a failed output
 observer stops the native process, cancels the Docker HTTP requests, and waits
 for output goroutines to exit; a stopping manager instead detaches from the
@@ -1733,11 +1741,10 @@ and `list_ports` tools use these same paths; see
 [previews and ports from chat](conversations.md#previews-and-ports-from-chat).
 
 Implementing attempts get one prompt line about manual QA: with a preview
-command, that the reviewer can start it from the task; without one, that the attempt
-runs in a temporary container and should explain how to start and test the
+command, that the reviewer can start it from the task; without one, that the reviewer needs instructions for restarting and testing the
 app, which the reviewer can expose from the machine terminal with the
-`kuayle-qa` skill and `kuayle-ports`. Agents check their own UI work inside
-their attempt container with the machine image's Playwright and
+`kuayle-qa` skill and `kuayle-ports`. Agents check their own UI work in
+their task checkout with the machine image's Playwright and
 `kuayle-screenshot` (deterministic viewport, scale, locale, time zone and
 fonts; see [App ports](../../TECHNICAL.md#app-ports)), which is also how they
 produce the pull request screenshots above.
@@ -1781,8 +1788,7 @@ Migration 88 adds `agent_messages` (the registry, called the navigator in the
 UI), `agent_message_holds` (held conversations), `agent_message_actions` (the
 audit of every human action) and `comments.agent_task_id`.
 
-**Sending.** Native attempts run in temporary agent containers that share the
-task worktree with the developer container, so an agent sends a message by
+**Sending.** Both execution backends use the task worktree. An agent sends a message by
 writing one JSON file per message to `.kuayle/outbox/<name>.json` at its
 worktree root: `{"to":"ENG-12","channel":"internal"|"comment","body":"..."}`
 (the Kuayle-owned `kuayle-agents` skill, installed for Claude Code, Codex and
@@ -1912,17 +1918,13 @@ at most 30 messages per task per hour (otherwise
 `ErrAgentLiveMessageRateLimited`; an ended task gives `ErrAgentLiveMessageClosed`). Under the task row lock each message gets
 the task's next sequence number and state `queued`. It only delivers text.
 
-**Delivery while an attempt runs.** Each unattended attempt gets a Docker
-volume `kuayle-<routing-key>-inbox-<run-id>` (labels `com.kuayle.service=agent-inbox`
-and the run ID), mounted read-only with `nocopy` at `/run/kuayle/inbox` in the
-agent container, outside `/workspace`. The manager writes into it through a
-writer container with the volume mounted read-write at `/inbox`, created from
-the attempt's image and never started (no network, read-only root, all
-capabilities dropped): Docker copies into a stopped container's volumes. The
-agent therefore cannot create, change or remove inbox files. Every 5 seconds
-while the attempt runs, the manager writes the queued messages of the task
-whose current run it is (at most 10 per pass, oldest first) as root-owned
-`<seq>.json` files (mode 0644) holding only
+**Delivery while an attempt runs.** A machine exec reads `$KUAYLE_LIVE_INBOX`
+in its main phase directory. The manager writes each attachment or message by
+exec as UID 1000 and renames it into place before acknowledging delivery.
+The owner and their agents can modify these files. Container-backed attempts
+retain the separate read-only inbox volume and writer. Every five seconds
+the manager delivers up to ten queued messages, oldest first, in files named
+`<seq>.json` containing
 `{"seq","from":"user"|"orchestrator","kind","body","sent_at"}`, then marks them
 `delivered` with `delivered_via=inbox`, the run ID, the workflow step
 (`workflow_node`) and one more `deliveries`. A failed mark rewrites
@@ -1934,11 +1936,10 @@ prepared the attempt still runs and messages wait for the next attempt.
 `/etc/claude-code/managed-settings.json` (from
 `devmachine/common/claude-managed-settings.json`), which the repository's
 `.claude` settings cannot replace. With the agent-class sudo an agent could
-edit it in its own container; that affects only its own run, and the inbox
-volume stays read-only. It runs
+edit it in the shared terminal and affect later turns on that machine. It runs
 `kuayle-live-inbox-hook.cjs` on `PostToolUse` (every tool) and `Stop`. The
 hook reads inbox files with a sequence above the one recorded in
-`~/.kuayle/live-inbox.json` (the attempt's in-memory home, mode 0600, outside
+`~/.kuayle/live-inbox.json` (the attempt's private home, mode 0600, outside
 the worktree), in order, at most 10 per call; regular files of at most 20 KiB
 whose `seq` matches the name. It returns them, fenced and framed as messages
 from the task's owner or the orchestrator on their behalf, as
@@ -2133,8 +2134,7 @@ manager's live collection included), and an accepted question queues a
 [Telegram notice](telegram.md#task-notifications) for the creator. See
 [agent messages in chat](conversations.md#agent-messages-in-chat).
 
-**Cleanup.** When an attempt ends the manager removes the writer and the
-volume once unused; the ended agent container keeps it until the run is
+**Cleanup.** For machine execs the manager removes the inbox with the phase directory after settlement. For container-backed runs it removes the writer and the volume once unused; the ended agent container keeps it until the run is
 cancelled (`CancelAgent` removes the run's inbox volumes after its containers)
 or the machine is torn down (`Teardown` removes the machine's inbox volumes).
 
@@ -2704,9 +2704,7 @@ lets later turns pick up where the last prompt stopped.
   session with a handoff. The workflow run records which writer acted.
 - **Reviewers.** Each non-writer uses its own review task, pinned to the
   issue and reused across turns. Each turn refreshes its own checkout.
-  Claude Code, Codex and OpenCode can mount the pinned commit read-only,
-  leaving the outbox writable. A fallback writable checkout stays private
-  to the role. Kuayle never publishes these tasks or grants them push
+  Each member has its own checkout of the pinned commit. Exec turns can write it. Kuayle fingerprints the checkout before and after the turn. Kuayle never publishes these tasks or grants them push
   credentials. They can run alongside the writer. Between turns the task
   rests in `blocked`, preserving its session. See [session resume and handoff](#native-session-resume-and-handoff).
 - **When a role wakes.** An addressed post calls an idle role. A regular
@@ -2716,8 +2714,9 @@ lets later turns pick up where the last prompt stopped.
   A role already working or waiting on a usage limit stays on its current
   turn. A finished, failed or cancelled member turn wakes the root tick.
 - **Capacity.** Member turns use the same [task machine slots](../../TECHNICAL.md#task-machine-reuse)
-  as other tasks. A non-writer uses its member task's machine, or the
-  root's for its first turn when available. The workspace placement lock
+  as other tasks. When the root has no machine, the first non-writer uses normal
+  placement. Reusing an existing machine or creating a new one pins it to the root.
+  Subsequent turns take a slot on that machine. The workspace placement lock
   protects the last slot. Full machines queue turns by oldest unread post
   across tasks. The tick reports the queued roles and polls. The root
   writer takes its slot when its attempt starts.
@@ -2973,7 +2972,7 @@ the attempt ended.
 For a truncated final message on a read-only turn, the manager can use a
 complete shortened reply and record `domain.PlanShortenedNote` in the run.
 
-- It is a second container of the same run (`…-agent-<run>-closing`) with
+- It is a second phase of the same run (a separate exec or a `…-closing` container) with
   the command line stored at creation (`closing_continuation`, the same
   invocation with placeholders for the session and the prompt), under the
   run's sandbox and mounts but without the live inbox, with the sign-in the
@@ -2990,11 +2989,7 @@ complete shortened reply and record `domain.PlanShortenedNote` in the run.
   update that may exist unseen is not the agent's omission. Without the
   developer container the outbox is not read at all, so replies stay unknown,
   also after a continuation that ran for something else.
-- Its container is removed by its exact name on every path out. A manager
-  that restarts and finds the attempt already asked removes what the crash
-  left and does not run it again, also when too little time is left or
-  nothing is missing any more. The attempt's own container is never
-  removed from this path.
+- A replacement manager reattaches to a claimed closing exec, replays its reply and usage, and observes the original deadline. A vanished process without a receipt follows the bounded infrastructure retry rule. Container-backed attempts retain their closing-container cleanup.
 - Its output is not the attempt's: summary and logs stay those of the work.
   What its harness reported it spent is added to the run's
   [token usage](#token-usage-and-cost). That it ran and for how long is on

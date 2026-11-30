@@ -118,6 +118,7 @@ type ManagerStore interface {
 	AuthorizeAgentRun(context.Context, uuid.UUID) error
 	RecordAgentRunEnvironment(context.Context, uuid.UUID, domain.NullJSON) error
 	CompleteAgentRun(context.Context, *domain.DevMachineAgentRun) error
+	FailOrphanedAgentRun(context.Context, *domain.DevMachineAgentRun) (bool, error)
 	CreateEvent(context.Context, *domain.DevMachineEvent) error
 	CreateLogChunk(context.Context, *domain.DevMachineLogChunk) error
 	CreateAgentOutput(context.Context, *domain.DevMachineLogChunk, []domain.DevMachineEvent) error
@@ -679,7 +680,10 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 			run.MachineID != machine.ID || run.WorkspaceID != machine.WorkspaceID || operation.WorkspaceID != machine.WorkspaceID {
 			return repository.ErrAgentTaskConflict
 		}
-		return m.runtime.CancelAgent(ctx, run)
+		if err := m.runtime.CancelAgent(ctx, run); err != nil {
+			return err
+		}
+		return m.cleanMachineRun(ctx, run)
 	}
 	if operation.Generation < machine.Generation {
 		switch operation.Action {
@@ -809,6 +813,7 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 				_ = m.store.UpdateServiceRuntime(ctx, service.ID, *service.ContainerID, "running", "healthy", nil)
 			}
 			m.syncTerminalSignInsAfterStart(ctx, machine)
+			m.cleanSettledJournalsAfterStart(ctx, machine)
 			return m.setStateAndEventForOperation(ctx, machine, operation, domain.DevMachineStatusRunning, "machine.started", nil, false)
 		}
 		return nil
@@ -945,6 +950,9 @@ func (m *Manager) processOperation(ctx context.Context, operation *domain.DevMac
 		if err := m.runtime.CancelAgent(ctx, run); err != nil {
 			return err
 		}
+		if err := m.cleanMachineRun(ctx, run); err != nil {
+			return err
+		}
 		for _, service := range services {
 			if service.AgentRunID != nil && *service.AgentRunID == run.ID && service.ContainerID != nil {
 				_ = m.store.UpdateServiceRuntime(ctx, service.ID, *service.ContainerID, "stopped", "stopped", nil)
@@ -1057,6 +1065,7 @@ func (m *Manager) spawn(ctx context.Context, machine *domain.DevMachine, service
 		return nil
 	}
 	m.syncTerminalSignInsAfterStart(ctx, machine)
+	m.cleanSettledJournalsAfterStart(ctx, machine)
 	return m.createEvent(ctx, machine, nil, "lifecycle", "machine.running", map[string]any{
 		"docker_network_name": networkName, "workspace_volume_name": volumeName,
 	})
@@ -1355,7 +1364,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		return err
 	}
 	if terminalAgentStatus(run.Status) {
-		return nil
+		return m.cleanMachineRun(ctx, run)
 	}
 	if machine.RepositoryAffinityID != nil && run.CheckoutID == nil {
 		return &terminalOperationError{code: "checkout_not_ready", message: "repository-linked agent run has no checkout"}
@@ -1447,27 +1456,33 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		}
 		return err
 	}
-	m.stageAttachments(ctx, machine, run, checkout)
-	if firstStart {
-		// A notebook file an earlier attempt left never counts for this one.
-		m.clearNotebookLeftovers(ctx, machine, run, runServices, checkout)
-	}
-	if prepared := m.prepareOutbox(ctx, machine, run, checkout); run.WorktreeReadOnly && (!prepared || !m.pinWorktree(ctx, machine, run, checkout)) {
-		// Without its .kuayle directory the read-only mount could not keep
-		// the outbox writable and the container would not start, and a
-		// member's worktree not at its commit could not be read as asked:
-		// the run gets a writable worktree, as on a harness that cannot run
-		// read-only. The comparison after it guards a planning step; a
-		// member's changes are never published.
-		run.WorktreeReadOnly = false
-		log.WithFields(log.Fields{"machine_id": machine.ID, "agent_run_id": run.ID}).Warn("the read-only worktree could not be prepared; it is mounted writable")
-		if store, ok := m.store.(interface {
-			ClearWorktreeReadOnly(context.Context, uuid.UUID) error
-		}); ok {
-			if err := store.ClearWorktreeReadOnly(ctx, run.ID); err != nil {
-				log.WithField("agent_run_id", run.ID).WithError(err).Warn("the writable worktree could not be recorded on the run")
+	// Reattachment must not reset a member's live checkout to the pinned commit.
+	prepareCheckout := func() {
+		m.stageAttachments(ctx, machine, run, checkout)
+		if firstStart {
+			// A notebook file an earlier attempt left never counts for this one.
+			m.clearNotebookLeftovers(ctx, machine, run, runServices, checkout)
+		}
+		if prepared := m.prepareOutbox(ctx, machine, run, checkout); run.WorktreeReadOnly && (!prepared || !m.pinWorktree(ctx, machine, run, checkout)) {
+			// Without its .kuayle directory the read-only mount could not keep
+			// the outbox writable and the container would not start, and a
+			// member's worktree not at its commit could not be read as asked:
+			// the run gets a writable worktree, as on a harness that cannot run
+			// read-only. The comparison after it guards a planning step; a
+			// member's changes are never published.
+			run.WorktreeReadOnly = false
+			log.WithFields(log.Fields{"machine_id": machine.ID, "agent_run_id": run.ID}).Warn("the read-only worktree could not be prepared; it is mounted writable")
+			if store, ok := m.store.(interface {
+				ClearWorktreeReadOnly(context.Context, uuid.UUID) error
+			}); ok {
+				if err := store.ClearWorktreeReadOnly(ctx, run.ID); err != nil {
+					log.WithField("agent_run_id", run.ID).WithError(err).Warn("the writable worktree could not be recorded on the run")
+				}
 			}
 		}
+	}
+	if run.Execution != "machine" {
+		prepareCheckout()
 	}
 	if m.shuttingDown() {
 		// A stopping manager starts no container: the next manager does.
@@ -1479,7 +1494,18 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		ImageRef: providerRecord.ImageRef, InternalHost: "agent-" + run.ID.String(), InternalPort: 8080,
 		Status: "pending", HealthStatus: "unknown",
 	}
-	if err := m.store.CreateRuntimeService(ctx, service); err != nil {
+	if run.Execution == "machine" {
+		service = nil
+		for i := range runServices {
+			if runServices[i].ServiceType == "terminal" {
+				service = &runServices[i]
+				break
+			}
+		}
+		if service == nil {
+			return fmt.Errorf("agent terminal service is unavailable")
+		}
+	} else if err := m.store.CreateRuntimeService(ctx, service); err != nil {
 		return err
 	}
 	startEnvironment := m.runEnvironment(ctx, machine, run, providerRecord, nil)
@@ -1487,7 +1513,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		startEnvironment.HarnessVersion, startEnvironment.HarnessVersionFrom = m.harnessVersion(run.ProviderID)
 	}
 	m.recordRunEnvironment(ctx, run, startEnvironment)
-	runContext, cancel := context.WithTimeout(ctx, time.Duration(run.MaxRuntimeSeconds)*time.Second)
+	runContext, cancel := context.WithDeadline(ctx, closingDeadline(run, time.Now().Add(time.Duration(run.MaxRuntimeSeconds)*time.Second)))
 	defer cancel()
 	// OpenCode names its session on every event: it is recorded once.
 	sessionRecorded := false
@@ -1527,8 +1553,14 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 		if run.Status != domain.DevMachineAgentRunStatusWaitingInput {
 			run.Status = domain.DevMachineAgentRunStatusRunning
 		}
+		if run.Execution == "machine" {
+			return nil
+		}
 		return m.store.UpdateServiceRuntime(runContext, service.ID, containerID, "running", "healthy", nil)
 	}, Detach: m.detach}
+	if run.Execution == "machine" {
+		observer.Output = output.Write
+	}
 	if store, ok := m.store.(interface {
 		PromptLiveImages(context.Context, uuid.UUID) ([]domain.ConversationAttachment, error)
 	}); ok && run.TaskID != nil {
@@ -1553,12 +1585,27 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	if run.Mode != "interactive" {
 		stopLive = m.startLiveChannel(runContext, machine, run)
 	}
-	worktreeBefore := m.worktreeBefore(ctx, machine, run, runServices, checkout)
+	var worktreeBefore string
+	if run.Execution == "machine" {
+		if run.WorktreeBefore != nil {
+			worktreeBefore = *run.WorktreeBefore
+		}
+		observer.PrepareCheckout = func() {
+			prepareCheckout()
+			worktreeBefore = m.worktreeBefore(ctx, machine, run, runServices, checkout)
+		}
+	} else {
+		worktreeBefore = m.worktreeBefore(ctx, machine, run, runServices, checkout)
+	}
 	execution, executionErr := m.runtime.RunAgent(runContext, machine, run, providerRecord, checkout, secrets.Environment, observer)
 	if errors.Is(executionErr, ErrAgentDetached) {
 		// The container keeps running; the next manager re-adopts it.
 		stopLive()
 		return errManagerShutdown
+	}
+	if errors.Is(executionErr, errRetryMachineLaunch) {
+		stopLive()
+		return executionErr
 	}
 	if errors.Is(executionErr, ErrAgentContainerGone) {
 		stopLive()
@@ -1568,7 +1615,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	// not have been read, however long the steps below take.
 	exited := time.Now()
 	stopLive()
-	if used := secrets.Environment[signInSecretNames[run.ProviderID]]; used != "" {
+	if used := secrets.Environment[signInSecretNames[run.ProviderID]]; used != "" && !(run.Execution == "machine" && run.ClosingAskedAt != nil) {
 		returnCtx, cancelReturn := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		if err := m.returnSignIn(returnCtx, machine, run, used); err != nil {
 			log.WithField("agent_run_id", run.ID).WithError(err).Warn("refreshed agent sign-in could not be kept")
@@ -1577,7 +1624,11 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	}
 	memoryLimit := m.recordRunMemoryLimit(ctx, machine, run, "agent", execution)
 	if memoryLimit != "" && executionErr == nil {
-		writeKuayleNote(output, run.ID, memoryLimit)
+		if run.Execution == "machine" {
+			_ = output.Write("stderr", []byte("Kuayle: "+memoryLimit+"\n"))
+		} else {
+			writeKuayleNote(output, run.ID, memoryLimit)
+		}
 	}
 	if executionErr == nil {
 		executionErr = output.Finish()
@@ -1591,7 +1642,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 			return fmt.Errorf("agent_timeout_cleanup_failed: %w", cleanupErr)
 		}
 	}
-	if run.Mode == "interactive" && executionErr == nil {
+	if run.Mode == "interactive" && run.Execution != "machine" && executionErr == nil {
 		return m.createEvent(ctx, machine, &run.ID, "agent", "agent_run.interactive_started", map[string]any{"provider_id": run.ProviderID})
 	}
 	if execution == nil {
@@ -1640,7 +1691,7 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	notebookNotCollected, replies := closing.notebookNotCollected, closing.replies
 	outboxCtx, cancelOutbox := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	m.closeLiveInbox(outboxCtx, machine, run)
-	if cleaner, ok := m.runtime.(runTmpRuntime); ok && run.Mode != "interactive" {
+	if cleaner, ok := m.runtime.(runTmpRuntime); ok && run.Mode != "interactive" && run.Execution != "machine" {
 		if err := cleaner.RemoveRunTmp(outboxCtx, services, agentRunTmpKey(run)); err != nil {
 			log.WithField("agent_run_id", run.ID).WithError(err).Warn("agent run directory could not be removed")
 		}
@@ -1795,7 +1846,11 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	if err := m.store.CompleteAgentRun(ctx, run); err != nil {
 		return err
 	}
-	if executionErr == nil {
+	if run.Execution == "machine" {
+		if err := m.cleanMachineRun(ctx, run); err != nil {
+			return err
+		}
+	} else if executionErr == nil {
 		_ = m.store.UpdateServiceRuntime(ctx, service.ID, execution.ContainerID, "stopped", "stopped", nil)
 	}
 	m.agentRunsCompleted.Add(1)
@@ -1804,16 +1859,68 @@ func (m *Manager) runAgent(ctx context.Context, machine *domain.DevMachine, oper
 	})
 }
 
+// The journal is the recovery source until the result commits.
+func (m *Manager) cleanMachineRun(ctx context.Context, run *domain.DevMachineAgentRun) error {
+	cleaner, ok := m.runtime.(machineJournalRuntime)
+	if run.Execution != "machine" || !ok {
+		return nil
+	}
+	services, err := m.store.ListServices(ctx, run.WorkspaceID, run.MachineID)
+	if err != nil {
+		return err
+	}
+	if terminal := developerContainerID(services); terminal != "" {
+		return cleaner.RemoveMachineJournal(ctx, terminal, run.ID)
+	}
+	return nil
+}
+
+func (m *Manager) cleanSettledJournalsAfterStart(ctx context.Context, machine *domain.DevMachine) {
+	cleaner, ok := m.runtime.(machineJournalRuntime)
+	if !machine.AgentTerminal || !ok {
+		return
+	}
+	services, err := m.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
+	terminal := developerContainerID(services)
+	if err == nil && terminal != "" {
+		var ids []uuid.UUID
+		ids, err = cleaner.MachineJournals(ctx, terminal)
+		for _, id := range ids {
+			var run *domain.DevMachineAgentRun
+			run, err = m.store.GetAgentRunInternal(ctx, id)
+			if err == nil && run != nil && run.MachineID == machine.ID && run.WorkspaceID == machine.WorkspaceID && run.Execution == "machine" && terminalAgentStatus(run.Status) {
+				err = cleaner.RemoveMachineJournal(ctx, terminal, id)
+			}
+			if err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		log.WithField("machine_id", machine.ID).WithError(err).Warn("could not collect settled agent journals after start")
+	}
+}
+
 // completeOrphanedRun records a run whose container was removed while no
 // machine manager followed it. The container is not re-created: what the agent
 // did is gone with it, so the run is a platform failure of the restart.
 func (m *Manager) completeOrphanedRun(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun) error {
+	current, err := m.store.GetAgentRunInternal(ctx, run.ID)
+	if err != nil || current == nil || terminalAgentStatus(current.Status) {
+		return err
+	}
+	failed := *current
+	run = &failed
 	run.Status = domain.DevMachineAgentRunStatusFailed
 	code := -1
 	run.ExitCode = &code
 	applyRunFailure(run, domain.ClassifyRunFailure(domain.RunFailureEvidence{
 		Status: "failed", ExitCode: &code, ManagerRestart: true,
 	}), false)
+	if run.Execution == "machine" {
+		cause := "The machine agent process disappeared without recording its exit status."
+		run.FailureCause, run.ErrorMessage = &cause, &cause
+	}
 	// The run's leftover networks and inbox volumes are removed best effort;
 	// the run's ended state is what matters.
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -1822,7 +1929,11 @@ func (m *Manager) completeOrphanedRun(ctx context.Context, machine *domain.DevMa
 		log.WithFields(log.Fields{"machine_id": machine.ID, "agent_run_id": run.ID}).WithError(cleanupErr).Warn("the orphaned agent run's containers and networks could not be removed")
 	}
 	cancelCleanup()
-	if err := m.store.CompleteAgentRun(ctx, run); err != nil {
+	recorded, err := m.store.FailOrphanedAgentRun(ctx, run)
+	if err != nil || !recorded {
+		return err
+	}
+	if err := m.cleanMachineRun(ctx, run); err != nil {
 		return err
 	}
 	m.agentRunsCompleted.Add(1)
@@ -1873,7 +1984,12 @@ func (m *Manager) reconcile(ctx context.Context) error {
 			run.TestsRun = json.RawMessage(`[]`)
 			run.RiskNotes = json.RawMessage(`[]`)
 		}
-		_ = m.store.CompleteAgentRun(ctx, run)
+		if err := m.store.CompleteAgentRun(ctx, run); err != nil {
+			continue
+		}
+		if err := m.cleanMachineRun(ctx, run); err != nil {
+			log.WithError(err).Warn("timed out run directory cleanup failed")
+		}
 		machine, _ := m.store.GetMachineInternal(ctx, run.MachineID)
 		if machine != nil {
 			services, _ := m.store.ListServices(ctx, machine.WorkspaceID, machine.ID)
@@ -2064,6 +2180,7 @@ func (m *Manager) reconcileMachine(ctx context.Context, machine *domain.DevMachi
 			}
 			if updated {
 				m.syncTerminalSignInsAfterStart(ctx, machine)
+				m.cleanSettledJournalsAfterStart(ctx, machine)
 				_ = m.createEvent(ctx, machine, nil, "lifecycle", "machine.recovered", nil)
 			}
 			return
@@ -2232,7 +2349,11 @@ func (m *Manager) failAgentRun(ctx context.Context, runID uuid.UUID, runErr erro
 	execution := &AgentExecution{ExitCode: exitCode}
 	evidence := runFailureEvidence(string(run.Status), run.MaxRuntimeSeconds, execution, agent.RunResult{}, runErr, "", "", "", "")
 	applyRunFailure(run, domain.ClassifyRunFailure(evidence), true)
-	_ = m.store.CompleteAgentRun(ctx, run)
+	if err := m.store.CompleteAgentRun(ctx, run); err == nil {
+		if err := m.cleanMachineRun(ctx, run); err != nil {
+			log.WithField("agent_run_id", run.ID).WithError(err).Warn("settled agent journal cleanup failed")
+		}
+	}
 }
 
 func (m *Manager) cancelStaleAgentRun(ctx context.Context, runID uuid.UUID) {
@@ -2397,7 +2518,11 @@ func (m *Manager) cancelUnauthorizedRun(ctx context.Context, run *domain.DevMach
 		return err
 	}
 	m.cancelAgentRun(ctx, run.ID, domain.CancelledByPolicy)
-	return nil
+	current, err := m.store.GetAgentRunInternal(ctx, run.ID)
+	if err == nil && current != nil && terminalAgentStatus(current.Status) {
+		return m.cleanMachineRun(ctx, current)
+	}
+	return err
 }
 
 // harnessSessionID returns the native session a task attempt's harness

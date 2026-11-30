@@ -784,65 +784,59 @@ What bounds it:
 - **Every size is bounded**: the update file (16 KB), each text, each list,
   the plan, the instructions section and the document (a database check).
 
-A planning step's worktree is now mounted read-only in its agent container
-(Claude Code, Codex, OpenCode), with only `.kuayle/` writable, so the "do not
-implement" rule no longer depends on the prompt. Git's index and refs of a
-worktree live outside that mount, so a commit or a staged change is still
-possible; the comparison of the worktree before and after the run (KUA-124)
-remains and still fails such a step. Harnesses that were not verified to run
-with a read-only worktree, and Docker daemons older than API 1.45, keep only
-that comparison.
+On the container backend, verified planning harnesses (Claude Code, Codex
+and OpenCode) can receive a read-only worktree mount with writable
+`.kuayle/`. Git's index and refs live outside that mount. The manager also
+compares the worktree before and after the run (KUA-124). Built-in exec
+attempts rely on that comparison for planning and review steps.
 
-The closing continuation that asks for a missing update runs as a second
-container of the same run, under the same sandbox, mounts and authorization
-check but without the live inbox, with the run's own credentials (a sign-in
-is read again first, so a rotated token is never presented). It happens at
-most once per attempt and has five minutes. Its container is removed by its
-exact name on every path out, and a manager that restarts after a crash
-removes the one it finds instead of running it again, so no container with
-credentials outlives the attempt.
+A missing notebook update can trigger one closing continuation of up to five
+minutes under the same authorization check, with a refreshed sign-in and
+without live delivery. For machine execs, the manager starts a second process
+group and replays its journal after a restart. On the container backend, it
+removes the separate closing container during recovery.
 
 The prompt each attempt received is recorded by source for debugging. It is
 bounded, kept in its own table, served only to the task's creator by its own
 route (never with a run), and redacted when read with the machine's current
 and retained credentials.
 
-### Agent containers run with sudo (single machine image)
+### Built-in agents and the machine owner's trust domain
 
-Every Dev Machine now runs one image (`devmachine/headless`) for the terminal
-and every agent run, and agent-class containers (attempts, checks, previews,
-custom tools, approved assistant commands and assistant processes) always get
-the relaxation that a sudo-enabled terminal gets: a writable root filesystem,
-Docker's default capabilities minus `NET_RAW`, and no `no-new-privileges`
-(`secureHostConfig` in `BE/internal/machine/docker.go`). This replaces "agent
-attempts stay locked": the image ships no compilers (their kernel headers fail
-the image scan) and Development Environments were removed, so agents install
-the system packages a project needs with `sudo apt-get`.
+Migration 217 allows autonomous built-in agents to share their owner’s developer terminal.
+Tasks select and retain machines by workspace and creator, including the
+owner for unattended automation and the approver for an approved run. The first member can place its root on a same-creator machine. Subsequent turns share that machine. Manual machine
+access is owner-scoped. Interactive runs, existing run rows and custom CLI providers use the
+container backend and its separate credential handoff.
 
-What this widens: a prompt-injected agent is root inside its own container. It
-can install tooling, read any file in that container regardless of ownership
-and edit `/etc/claude-code/managed-settings.json` (including the live inbox
-hook) for the rest of its run, and package maintainer scripts run as root. It
-also has more kernel surface to attack than a container with no capabilities.
+Every developer terminal follows the workspace’s sudo policy. A terminal
+provisioned with sudo has a writable root layer, passwordless sudo and
+Docker's default capabilities minus `NET_RAW`. Start and placement recheck
+`allow_sudo`. Dispatch selects machine execution only for an autonomous
+built-in on a sudo-enabled agent terminal while the workspace allows sudo.
+With sudo disabled or an ineligible terminal, the agent runs in a per-run
+container with its existing sudo permissions. On a shared terminal the owner
+and other agents on the machine can read one another's files, process
+environments, sign-ins and raw output. They can change another checkout, log,
+exit receipt, live message, system binary or managed hook. These changes can
+affect later runs, including the manager's checkout and publication commands
+inside that terminal. Application-level authorization checks still apply to
+manager requests. They cannot protect a credential once the manager hands it
+to a compromised terminal. Worktree fingerprints detect some changes and
+do not enforce read-only review.
 
-What still bounds it: the container is never privileged and has no
-`NET_ADMIN`, `SYS_ADMIN`, host mounts or Docker socket; seccomp and AppArmor
-profiles, resource limits and the machine network stay, so egress still goes
-through the egress proxy with its private-address blocking and allow/deny
-lists. Read-only mounts (the live inbox, a planning step's worktree, the
-command runs' `/workspace`) stay read-only, because remounting needs
-`SYS_ADMIN`. The container holds only that run's credentials, and root
-filesystem changes are discarded with the container: the next attempt starts
-from the image again. Changes to `/workspace` persist as before and are
-reviewed as agent output. The developer terminal still gets sudo only when the
-workspace policy allows it (`allow_sudo`).
+The manager uses per-phase homes and mode-0700 directories, supplies credentials
+in each exec environment, and redacts values before storing output in PostgreSQL.
+Raw logs, home files and credentials written by the CLI can be read from the
+workspace volume until cleanup. File permissions and process groups protect
+against accidental collisions. Code with sudo can tamper with them or start
+processes outside the group. One owner can exhaust the machine's shared memory.
 
-Disk: a writable root layer lives in the Docker data root, not the workspace
-volume. With hard quotas it is bounded by the machine's disk size (Docker's
-`size` storage option); in monitored mode it is not, and the host free-space
-floor is the protection. The manager never trusts a container a user can
-modify for that floor: when no data-root mount is configured it runs
-`/usr/bin/df` as root only in a terminal whose root filesystem is read-only
-(no sudo). Workspace usage runs `/usr/bin/du` as root and as the machine user,
-so a directory either one cannot read does not hide its size; a sudo terminal
-can still under-report its own machine's monitored usage.
+The container runs without privileged mode, host mounts, the host Docker
+socket, `NET_ADMIN` or `SYS_ADMIN`. Machine network, proxy, seccomp/AppArmor
+and resource limits continue to apply. Approved commands, checks, previews,
+custom tools and assistant processes keep their separate containers and existing
+mount restrictions. Processes with a workspace mount can access the files
+visible on that volume. System packages in the terminal persist until recreation.
+Hard quotas bound the writable layer where supported. In monitored mode the
+host free-space floor protects the Docker data root.

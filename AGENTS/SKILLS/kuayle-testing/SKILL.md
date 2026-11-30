@@ -69,7 +69,9 @@ with the actual test name. For a focused browser regression, use
 Docker lifecycle tests additionally require `KUAYLE_DOCKER_INTEGRATION=1`, built
 runtime images and quota-capable storage; follow the Docker Runtime Integration
 job in test CI. Do not reproduce its host storage reconfiguration on a developer
-machine. Let the dedicated runner exercise that environment.
+machine. For a local Docker data root without project quotas, set
+`KUAYLE_TEST_DISK_QUOTA_MODE=monitored` to exercise the lifecycle in monitored
+mode. CI exercises the default hard-quota mode.
 The machine Docker daemon test (`TestDockerDaemonRunsComposeProjects`) needs
 `KUAYLE_DOCKER_DAEMON_INTEGRATION=1`, network access and built images named by
 `KUAYLE_TEST_{DOCKER,HEADLESS,EGRESS}_IMAGE`; it runs on a developer

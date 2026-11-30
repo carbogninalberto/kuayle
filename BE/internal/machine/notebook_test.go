@@ -83,7 +83,7 @@ func (f *notebookStoreFake) RecordClosingSeconds(_ context.Context, _ uuid.UUID,
 	return nil
 }
 
-func (f *notebookStoreFake) MarkClosingAsked(context.Context, uuid.UUID) (bool, error) {
+func (f *notebookStoreFake) MarkClosingAsked(context.Context, uuid.UUID, string) (bool, error) {
 	if f.alreadyAsked {
 		return false, nil
 	}
@@ -127,14 +127,18 @@ func (f *notebookStoreFake) RecordAgentOutbox(_ context.Context, _ uuid.UUID, fi
 // attempt and plays an outbox.
 type notebookRuntimeFake struct {
 	*runtimeFake
-	runs       []domain.DevMachineAgentRun
-	onRun      func(call int)
-	outbox     []domain.AgentOutboxFile
-	takeErr    error
-	prepareErr error
-	acked      []domain.AgentOutboxFile
+	runs         []domain.DevMachineAgentRun
+	mainCommits  []string
+	claimed      bool
+	reattachOnly []bool
+	onRun        func(call int)
+	outbox       []domain.AgentOutboxFile
+	takeErr      error
+	prepareErr   error
+	acked        []domain.AgentOutboxFile
 	// failCall makes that RunAgent call fail (2: the closing continuation).
 	failCall int
+	failErr  error
 	// removed are the suffixes of the containers removed by name; steps is
 	// the order of what happened to the outbox.
 	removed []string
@@ -145,6 +149,10 @@ type notebookRuntimeFake struct {
 	// pinned are the commits worktrees were checked out at; pinErr fails it.
 	pinned []string
 	pinErr error
+}
+
+func (f *notebookRuntimeFake) GitState(context.Context, *domain.DevMachine, []domain.DevMachineService, *domain.DevMachineCheckout) (GitState, error) {
+	return GitState{Commits: f.mainCommits}, nil
 }
 
 func (f *notebookRuntimeFake) PinWorktree(_ context.Context, _ []domain.DevMachineService, _ *domain.DevMachineCheckout, commit string) error {
@@ -177,11 +185,18 @@ func (f *notebookRuntimeFake) WorktreeChangedFiles(context.Context, []domain.Dev
 }
 
 func (f *notebookRuntimeFake) RunAgent(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, provider *domain.DevMachineAgentProvider, checkout *domain.DevMachineCheckout, secrets map[string]string, observer *AgentObserver) (*AgentExecution, error) {
+	if !f.claimed && observer.PrepareCheckout != nil {
+		observer.PrepareCheckout()
+	}
 	f.runs = append(f.runs, *run)
+	f.reattachOnly = append(f.reattachOnly, observer != nil && observer.ReattachOnly)
 	if f.onRun != nil {
 		f.onRun(len(f.runs))
 	}
 	if f.failCall == len(f.runs) {
+		if f.failErr != nil {
+			return nil, f.failErr
+		}
 		return nil, errors.New("container exited while starting")
 	}
 	return f.runtimeFake.RunAgent(ctx, machine, run, provider, checkout, secrets, observer)
@@ -193,6 +208,7 @@ func (f *notebookRuntimeFake) TakeOutbox(context.Context, []domain.DevMachineSer
 }
 
 func (f *notebookRuntimeFake) PrepareOutbox(context.Context, []domain.DevMachineService, *domain.DevMachineCheckout) error {
+	f.steps = append(f.steps, "prepare outbox")
 	return f.prepareErr
 }
 
@@ -202,6 +218,7 @@ func (f *notebookRuntimeFake) AckOutbox(_ context.Context, _ []domain.DevMachine
 }
 
 type notebookScenario struct {
+	execution    string
 	provider     string
 	stdout       string
 	exit         int
@@ -267,7 +284,7 @@ func notebookRunWith(t *testing.T, scenario notebookScenario, prepared func(*not
 		scenario.maxRuntime = 3600
 	}
 	run := &domain.DevMachineAgentRun{
-		ID: runID, MachineID: machineID, WorkspaceID: workspaceID, TaskID: &taskID, ProviderID: scenario.provider, Mode: "autonomous",
+		Execution: scenario.execution, ID: runID, MachineID: machineID, WorkspaceID: workspaceID, TaskID: &taskID, ProviderID: scenario.provider, Mode: "autonomous",
 		Status: domain.DevMachineAgentRunStatusQueued, MaxRuntimeSeconds: scenario.maxRuntime, NotebookRequired: scenario.required, WorktreeReadOnly: scenario.readOnly,
 		CommandArgv: json.RawMessage(`["harness","the original prompt"]`),
 	}
@@ -788,4 +805,34 @@ func TestVolumeSubpathNeedsDockerAPI145(t *testing.T) {
 	require.False(t, apiAtLeast("1.44", volumeSubpathAPI))
 	require.False(t, apiAtLeast("1.9", volumeSubpathAPI))
 	require.False(t, apiAtLeast("", volumeSubpathAPI))
+}
+
+func TestMachineClosingPhaseResumesAfterManagerRestart(t *testing.T) {
+	completed, store, runtime := notebookRun(t, notebookScenario{execution: "machine", required: true, alreadyAsked: true, session: "known-session", continuation: resumeCommand})
+	require.NotNil(t, completed)
+	require.Len(t, runtime.runs, 2)
+	require.Equal(t, closingSuffix, runtime.runs[1].ContainerSuffix)
+	require.Equal(t, []bool{false, true}, runtime.reattachOnly)
+	require.Zero(t, store.asked)
+	require.Empty(t, runtime.removed)
+}
+
+func TestGoneClosingExecKeepsMainResult(t *testing.T) {
+	completed, store, runtime := notebookRunWith(t, notebookScenario{execution: "machine", required: true, alreadyAsked: true, session: "known-session", continuation: resumeCommand, failCall: 2}, func(rt *notebookRuntimeFake) {
+		rt.mainCommits = []string{strings.Repeat("a", 40)}
+		rt.failErr = ErrAgentContainerGone
+		rt.onAgentOutput = func(output AgentOutput) error { return output("stdout", []byte(openCodeConclusion+"\n")) }
+	})
+	require.Equal(t, []bool{false, true}, runtime.reattachOnly)
+	require.Zero(t, store.asked)
+	require.Equal(t, domain.DevMachineAgentRunStatusSucceeded, completed.Status)
+	require.Equal(t, 0, *completed.ExitCode)
+	require.JSONEq(t, `["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]`, string(completed.Commits))
+	require.Equal(t, "Implemented the toggle and ran the tests.", *completed.Summary)
+}
+
+func TestClaimedMachinePhaseSkipsCheckoutPreparation(t *testing.T) {
+	_, _, runtime := notebookRunWith(t, notebookScenario{execution: "machine", readOnly: true, memberCommit: strings.Repeat("a", 40)}, func(rt *notebookRuntimeFake) { rt.claimed = true })
+	require.Empty(t, runtime.pinned)
+	require.NotContains(t, runtime.steps, "prepare outbox")
 }

@@ -23,13 +23,9 @@ import (
 
 // The live channel lets the task's owner (or the orchestrator acting for
 // them) reach a running attempt. While the attempt runs, the manager writes
-// each queued message as <seq>.json into a per-run Docker volume that the
-// agent container mounts read-only at /run/kuayle/inbox, outside the
-// worktree, so the agent cannot write or forge messages there. The manager
-// fills the volume through a writer container that is created with the
-// volume read-write and never started. In the same loop the manager collects
-// the outbox, so agent messages (including those to the orchestrator) are
-// recorded within seconds instead of only when the attempt ends.
+// each message as <seq>.json and collects the outbox. Machine execs use a
+// directory in their main phase. Container-backed runs mount a read-only
+// volume which the manager fills through a stopped writer container.
 
 // liveChannelInterval is how often a running attempt's inbox and outbox are
 // synchronized.
@@ -152,7 +148,11 @@ func (m *Manager) deliverLiveInbox(ctx context.Context, machine *domain.DevMachi
 			message.Attachments = available
 			message.Body = strings.TrimSpace(message.Body + "\n[One or more attached images are unavailable.]")
 		}
-		file, err := message.InboxFile()
+		inbox := domain.AgentLiveInboxPath
+		if run.Execution == "machine" {
+			inbox = domain.MachineLiveInbox(run.ID)
+		}
+		file, err := message.InboxFileAt(inbox)
 		if err != nil {
 			return err
 		}
@@ -334,10 +334,21 @@ func (r *DockerRuntime) prepareLiveInbox(ctx context.Context, machine *domain.De
 	return nil
 }
 
-// WriteLiveInbox copies inbox files into the run's inbox as root-owned,
-// world-readable regular files.
+// WriteLiveInbox delivers each file into this attempt's inbox.
 func (r *DockerRuntime) WriteLiveInbox(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, files []domain.AgentLiveInboxFile) error {
 	if len(files) == 0 {
+		return nil
+	}
+	if run.Execution == "machine" {
+		for _, file := range files {
+			if file.Name == "" || file.Name == "." || file.Name == ".." || strings.ContainsAny(file.Name, "/\\\x00") {
+				return fmt.Errorf("invalid inbox filename")
+			}
+			cmd := []string{"/bin/sh", "-ec", `umask 077; cd "$1"; tmp=$(mktemp .delivery.XXXXXXXX); trap 'rm -f "$tmp"' EXIT; cat > "$tmp"; mv -f "$tmp" "$2"`, "write-inbox", domain.MachineLiveInbox(run.ID), file.Name}
+			if err := r.execWithInput(ctx, "kuayle-"+machine.RoutingKey+"-terminal", cmd, string(file.Data)); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	name := liveInboxName(machine, run)
@@ -380,6 +391,9 @@ func liveInboxArchive(files []domain.AgentLiveInboxFile, now time.Time) ([]byte,
 // the inbox volume; an ended agent container keeps it until it is removed
 // with the run (CancelAgent) or the machine (Teardown).
 func (r *DockerRuntime) CloseLiveInbox(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun) error {
+	if run.Execution == "machine" {
+		return nil // Collected with the journal after settlement.
+	}
 	name := liveInboxName(machine, run)
 	inspection, err := r.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err == nil {

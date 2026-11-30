@@ -487,7 +487,7 @@ func TestAgentTaskAttemptProvidesTestingAndCoordinationContext(t *testing.T) {
 	require.False(t, run.PushBranch)
 	require.NotContains(t, run.Prompt, "Related work in Kuayle")
 	require.Contains(t, run.Prompt, "kuayle-qa", "the reviewer's QA path is named")
-	require.Contains(t, run.Prompt, "temporary container")
+	require.NotContains(t, run.Prompt, "temporary container", "a built-in attempt shares its machine's terminal")
 	// Coordination context reaches the native prompt ahead of the task.
 	state := "running"
 	runtime.related = relatedWorkFake{{Identifier: "ENG-2", Title: "UI half", Relation: "sibling", Status: "Todo", TaskState: &state}}
@@ -706,7 +706,7 @@ func reusedMachineFixture(status, desired domain.DevMachineStatus) (*devMachineS
 	machines.agents = agent.NewRegistry(agent.NewCodexProvider(""))
 	task := domain.AgentTask{ID: uuid.New(), WorkspaceID: ws, CreatorID: user, IssueID: issueID, MachineID: &machineID,
 		ReservedMachineID: uuid.New(), CheckoutID: uuid.New(), Provider: "codex", Generation: 1, State: "preparing"}
-	return store, &devMachineTaskRuntime{machines: machines}, task
+	return store, &devMachineTaskRuntime{machines: machines, tasks: &taskRuntimeStoreFake{reservation: repository.MachineReservation{MachineID: machineID, ReservedID: task.ReservedMachineID, CheckoutID: task.CheckoutID}}}, task
 }
 
 // The task's machine, stopped or paused by its user, is started for the task

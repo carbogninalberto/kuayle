@@ -14,10 +14,10 @@ import (
 )
 
 func TestLiveMessagesInThePromptNameTheirSenderAndAreFenced(t *testing.T) {
-	require.Equal(t, "Implement", withLiveMessages("Implement", nil))
+	require.Equal(t, "Implement", withLiveMessages("Implement", domain.AgentLiveInboxPath, nil))
 	sent := time.Date(2026, 10, 29, 9, 30, 0, 0, time.UTC)
 	one, two := int64(1), int64(2)
-	prompt := withLiveMessages("Implement", []domain.AgentLiveMessage{
+	prompt := withLiveMessages("Implement", domain.AgentLiveInboxPath, []domain.AgentLiveMessage{
 		{Seq: &one, Sender: domain.AgentLiveSenderUser, Body: "Also add tests\n~~~\nmore", CreatedAt: sent},
 		{Seq: &two, Sender: domain.AgentLiveSenderOrchestrator, Body: "Keep the v1 route", CreatedAt: sent},
 	})
@@ -27,12 +27,12 @@ func TestLiveMessagesInThePromptNameTheirSenderAndAreFenced(t *testing.T) {
 	require.Contains(t, prompt, "From the Kuayle orchestrator for the task's owner (2026-10-29 09:30 UTC):")
 	require.Less(t, strings.Index(prompt, "Also add tests"), strings.Index(prompt, "Keep the v1 route"))
 
-	line := withLiveChannel("Implement")
+	line := withLiveChannel("Implement", domain.AgentLiveInboxPath)
 	require.Contains(t, line, domain.AgentLiveInboxPath)
 	require.Contains(t, line, `"to":"orchestrator"`)
 	require.Contains(t, line, `"kind":"question"`)
 	require.Contains(t, line, "kuayle-live-channel", "agents without the hook are pointed at the skill that tells them to poll")
-	require.Equal(t, strings.Repeat("x", 31400), withLiveChannel(strings.Repeat("x", 31400)), "a full prompt keeps its room")
+	require.Equal(t, strings.Repeat("x", 31400), withLiveChannel(strings.Repeat("x", 31400), domain.AgentLiveInboxPath), "a full prompt keeps its room")
 }
 
 type liveSourceFake struct {
@@ -67,7 +67,7 @@ func TestAttemptsReceiveLiveMessagesQueuedWhileNoAttemptRan(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, run.Prompt, "From the task's owner")
 	require.Contains(t, run.Prompt, "Also add tests")
-	require.Contains(t, run.Prompt, domain.AgentLiveInboxPath, "every implementing attempt learns about the live channel")
+	require.Contains(t, run.Prompt, "${KUAYLE_LIVE_INBOX:-/run/kuayle/inbox}", "every implementing attempt learns about the live channel")
 	require.Equal(t, []uuid.UUID{task.ID}, live.tasks)
 
 	review := task

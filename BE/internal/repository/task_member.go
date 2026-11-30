@@ -330,7 +330,7 @@ func (r *AgentTaskRepository) StartMemberTurn(ctx context.Context, rootID uuid.U
 		}
 		return member, tx.Commit()
 	}
-	if err = tx.GetContext(ctx, task, `UPDATE agent_tasks SET prompt=$2,machine_id=COALESCE($3,machine_id),generation=generation+1,run_id=gen_random_uuid(),failure_count=0,failure_pending=false,failure_class=NULL,sign_in_required=false,
+	if err = tx.GetContext(ctx, task, `UPDATE agent_tasks SET prompt=$2,checkout_id=CASE WHEN $3::uuid IS NOT NULL AND machine_id IS DISTINCT FROM $3 THEN gen_random_uuid() ELSE checkout_id END,machine_id=COALESCE($3,machine_id),generation=generation+1,run_id=gen_random_uuid(),failure_count=0,failure_pending=false,failure_class=NULL,sign_in_required=false,
  usage_limit_resumes=0,resume_native_session=false,platform_retries=0,platform_retry_pending=false,live_resume_generation=NULL,lease_token=NULL,lease_expires_at=NULL,next_poll_at=now()
  WHERE id=$1 RETURNING *`, task.ID, prompt, slot); err != nil {
 		return nil, err

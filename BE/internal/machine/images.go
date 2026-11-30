@@ -69,6 +69,9 @@ func (m *Manager) outdatedServices(machine *domain.DevMachine, services []domain
 // run of a built-in agent uses the installed release's image.
 func (m *Manager) runImage(ctx context.Context, machine *domain.DevMachine, run *domain.DevMachineAgentRun, provider *domain.DevMachineAgentProvider, services []domain.DevMachineService) string {
 	for _, service := range services {
+		if run.Execution == "machine" && service.ServiceType == "terminal" {
+			return service.ImageRef
+		}
 		if service.AgentRunID != nil && *service.AgentRunID == run.ID && service.ServiceKey == "agent-"+run.ID.String() {
 			return service.ImageRef
 		}

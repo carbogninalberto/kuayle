@@ -42,7 +42,7 @@ const (
 	// AgentLiveInboxPath is where the agent container sees its inbox.
 	AgentLiveInboxPath = "/run/kuayle/inbox"
 	// AgentLiveImagePathBytes budgets a generated image path, including JSON delimiters.
-	AgentLiveImagePathBytes = 80
+	AgentLiveImagePathBytes = 128
 )
 
 // AgentLiveMessage is one message of a task's live channel.
@@ -85,7 +85,11 @@ func (a ConversationAttachment) InboxName() string {
 	return a.ID.String() + ConversationAttachmentTypes[a.ContentType]
 }
 
-func (m AgentLiveMessage) DeliveryBody() string {
+func MachineAgentRunDir(run uuid.UUID) string { return "/workspace/.kuayle/tmp/agent-" + run.String() }
+func MachineLiveInbox(run uuid.UUID) string   { return MachineAgentRunDir(run) + "/main/inbox" }
+
+func (m AgentLiveMessage) DeliveryBody() string { return m.DeliveryBodyAt(AgentLiveInboxPath) }
+func (m AgentLiveMessage) DeliveryBodyAt(inbox string) string {
 	if len(m.Attachments) == 0 {
 		return m.Body
 	}
@@ -93,7 +97,7 @@ func (m AgentLiveMessage) DeliveryBody() string {
 	body.WriteString(m.Body)
 	body.WriteString("\nAttached images:")
 	for _, a := range m.Attachments {
-		body.WriteString("\n" + AgentLiveInboxPath + "/" + a.InboxName())
+		body.WriteString("\n" + inbox + "/" + a.InboxName())
 	}
 	return strings.TrimSpace(body.String())
 }
@@ -107,6 +111,9 @@ type AgentLiveInboxFile struct {
 // InboxFile renders a message to the agent as <seq>.json, holding only what
 // the agent needs: sequence, sender role, kind, text and time.
 func (m AgentLiveMessage) InboxFile() (AgentLiveInboxFile, error) {
+	return m.InboxFileAt(AgentLiveInboxPath)
+}
+func (m AgentLiveMessage) InboxFileAt(inbox string) (AgentLiveInboxFile, error) {
 	if m.Seq == nil || *m.Seq <= 0 || (m.Sender != AgentLiveSenderUser && m.Sender != AgentLiveSenderOrchestrator) {
 		return AgentLiveInboxFile{}, errors.New("not a message for the agent")
 	}
@@ -124,7 +131,7 @@ func (m AgentLiveMessage) InboxFile() (AgentLiveInboxFile, error) {
 		Kind   string `json:"kind"`
 		Body   string `json:"body"`
 		SentAt string `json:"sent_at"`
-	}{*m.Seq, m.Sender, kind, m.DeliveryBody(), m.CreatedAt.UTC().Format(time.RFC3339)}); err != nil {
+	}{*m.Seq, m.Sender, kind, m.DeliveryBodyAt(inbox), m.CreatedAt.UTC().Format(time.RFC3339)}); err != nil {
 		return AgentLiveInboxFile{}, err
 	}
 	data := bytes.TrimRight(buffer.Bytes(), "\n")

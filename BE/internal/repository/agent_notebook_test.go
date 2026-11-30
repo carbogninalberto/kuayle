@@ -140,10 +140,10 @@ func TestTaskNotebookMergesAgentUpdatesAndKeepsHistory(t *testing.T) {
 	require.Equal(t, note, handoff.NotebookProblem)
 	require.False(t, handoff.NoFinalMessage)
 	// An attempt is asked once, also across a manager restart.
-	first2, err := machines.MarkClosingAsked(ctx, task.RunID)
+	first2, err := machines.MarkClosingAsked(ctx, task.RunID, "")
 	require.NoError(t, err)
 	require.True(t, first2)
-	second2, err := machines.MarkClosingAsked(ctx, task.RunID)
+	second2, err := machines.MarkClosingAsked(ctx, task.RunID, "")
 	require.NoError(t, err)
 	require.False(t, second2)
 	require.NoError(t, machines.RecordClosingSeconds(ctx, task.RunID, 42))
