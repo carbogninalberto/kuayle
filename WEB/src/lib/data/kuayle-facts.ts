@@ -5,7 +5,7 @@
  */
 import type { Mark } from './competitor-types.ts';
 
-export const KUAYLE_FACTS_SOURCE = 'SSO and SCIM were checked against Kuayle v0.2.46. Other Kuayle comparisons use v0.2.23.';
+export const KUAYLE_FACTS_SOURCE = 'SSO and SCIM were checked against Kuayle v0.2.46. Backups were checked against Kuayle v0.4.4. Other Kuayle comparisons use v0.2.23.';
 
 export interface KuayleFact {
 	mark: Mark;
@@ -48,7 +48,7 @@ export const KUAYLE = {
 	},
 	data: {
 		mark: 'yes',
-		text: 'In your own PostgreSQL and storage (local disk or S3-compatible). You run backups and updates.'
+		text: 'In your own PostgreSQL and storage (local disk or S3-compatible). Scheduled, optionally encrypted backups with S3 upload, retention and verify are built in; you run updates and keep a copy of backups off the host.'
 	},
 	views: {
 		mark: 'partial',
@@ -104,6 +104,7 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 			{ label: 'Saved views and triage inbox', href: '/features/views-and-triage' },
 			{ label: 'Real-time sync', href: '/features/real-time-sync' },
 			{ label: 'Keyboard shortcuts and ⌘K', href: '/features/keyboard-shortcuts' },
+			{ label: 'Installable app with push notifications', href: '/features/real-time-sync' },
 			{ label: 'Public share links' },
 			{ label: 'Attachments' }
 		]
@@ -142,6 +143,7 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 			{ label: 'Docker Compose stack', href: '/self-hosting/docker-compose' },
 			{ label: 'Local disk or S3 storage', href: '/self-hosting/storage' },
 			{ label: 'Scripted and in-app updates', href: '/self-hosting/updating' },
+			{ label: 'Scheduled encrypted backups', href: '/self-hosting/backups' },
 			{ label: 'Opt-in Dev Machines', href: '/features/dev-machines' }
 		]
 	}
