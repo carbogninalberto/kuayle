@@ -112,7 +112,9 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 		group: 'Integrate',
 		blurb: 'Connect your code and your agents.',
 		items: [
-			{ label: 'Built-in assistant on your own model', href: '/features/issue-tracking' },
+			{ label: 'Built-in assistant on your own model', href: '/features/assistant' },
+			{ label: 'Telegram bot for the assistant', href: '/features/assistant' },
+			{ label: 'Voice dictation on your own server', href: '/features/assistant' },
 			{ label: 'Delegate issues to coding agents', href: '/features/dev-machines' },
 			{ label: 'Agent automations and workflows', href: '/features/dev-machines' },
 			{ label: 'GitHub App: branches, commits, PRs', href: '/features/github-integration' },

@@ -56,15 +56,13 @@ export const features: ContentRegistry = {
 			},
 			{
 				heading: 'Optional AI assistant',
-				body: 'Owners can connect one OpenAI-compatible provider per workspace. Members then get a persistent assistant that searches, reads, creates and updates issues as the signed-in user, with that user’s permissions, and can expand or rewrite issue descriptions. With Dev Machines enabled it can also delegate an issue to a coding agent, after your approval. Nothing is sent to a provider until one is configured, and AI expansion is disabled in workspaces that use private teams.',
+				body: 'Owners can connect one OpenAI-compatible provider per workspace. Members then get a persistent assistant that works on issues as the signed-in user, with that user’s permissions, and an issue can open its own assistant chat. Nothing is sent to a provider until one is configured, and AI expansion is disabled in workspaces that use private teams.',
 				list: [
-					'Any OpenAI-compatible API: base URL, model and encrypted API key',
-					'Assistant chats per issue, with skills and custom tools',
-					'Optional web search through a self-hosted SearXNG instance',
 					'Customizable description expansion prompt',
 					'Workspace and per-team issue copy prompts',
 					'Interface available in English, Italian, Simplified and Traditional Chinese'
-				]
+				],
+				links: [{ label: 'Everything the assistant can do', href: '/features/assistant' }]
 			},
 			{
 				heading: 'Public sharing',
@@ -74,6 +72,182 @@ export const features: ContentRegistry = {
 					'Optional expiry and description visibility',
 					'No account required to open the link',
 					'Private-team content is never exposed through a public scope'
+				]
+			}
+		]
+	},
+
+	assistant: {
+		slug: 'assistant',
+		title: 'Built-in Assistant — Kuayle',
+		description:
+			'A self-hosted issue assistant on your own OpenAI-compatible model: chat with tool calling, skills, custom tools, scheduled jobs, Telegram, voice dictation, pull request and release tools, all behind approvals.',
+		heading: 'Built-in Assistant',
+		intro:
+			'Connect one OpenAI-compatible model and every non-guest member gets a persistent assistant that calls tools as the signed-in user, with that user’s permissions. Anything that changes code, machines or the instance waits on an approval card. Nothing is sent to a provider until an owner configures one.',
+		sections: [
+			{
+				heading: 'Chat that calls tools',
+				body: 'The assistant is a function-calling chat on your own model: base URL, model name and an encrypted API key. Conversations and their events are stored in PostgreSQL, survive navigation and API restarts, and are private to their creator. An issue can open its own chat, which starts from a fresh snapshot of that issue and keeps the issue’s team visibility.',
+				list: [
+					'Search, read, create and update issues, list teams, and watch agent work from chat',
+					'Delegate an issue to a coding agent on a Dev Machine, after your approval',
+					'One reply is bounded: up to 10 minutes, 400 tool calls and 10 issue changes',
+					'Interrupted replies can be retried; generation attempts are leased and idempotent',
+					'Guests cannot use the assistant'
+				]
+			},
+			{
+				heading: 'Folders, projects and searchable history',
+				body: 'Conversations are never shared. Folders and project tags only organize your own list, and the recent-chats list can be searched and filtered by folder or project. A chat attached to an issue follows that issue’s project.',
+				list: [
+					'Private conversation folders: create, rename, and file chats in them',
+					'Tag a chat with a project you can see, or filter for chats with none',
+					'Search recents by title'
+				]
+			},
+			{
+				heading: 'Skills',
+				body: 'Skills are versioned Markdown guidance for the whole workspace or for one team. The assistant lists the active ones by name and description and loads a body when a request matches. It can only propose a skill as a draft: an owner or admin reviews the diff, activates it, or restores an earlier version.',
+				list: [
+					'Versions, drafts, activation, restore and delete in Settings → Assistant → Skills',
+					'Workspace-wide or team scope; private-team skills stay with that team',
+					'Members can read skills; owners and admins write them',
+					'An editable release-notes style skill drives release drafts'
+				]
+			},
+			{
+				heading: 'Custom script tools',
+				body: 'Owners and admins can add their own tools: a script in sh, bash, Node or Python with a typed parameter schema. Each saved change is a version that can be restored, and a tool can be test-run with sample arguments and its run history reviewed. The assistant can draft a tool but never activate one. Scripts run on a Dev Machine, in a container without credentials.',
+				list: [
+					'Versions, drafts, restore and per-tool run history',
+					'Test runs from Settings → Assistant → Custom tools',
+					'Each run asks for approval, unless an admin marked the tool read-only and automatic',
+					'Requires Dev Machines'
+				]
+			},
+			{
+				heading: 'Web search',
+				body: 'Owners and admins choose a search provider in Settings → Assistant → Research. Results are returned as untrusted data and the assistant cites the URLs it used. Web search is read-only.',
+				list: [
+					'Brave Search or Tavily with an encrypted API key that is never shown again',
+					'Self-hosted SearXNG with no key, when the operator sets WEB_SEARCH_SEARXNG_URL',
+					'Optional parallel research sub-tasks (up to eight) on a model you choose, such as a cheaper one, off until an admin turns them on'
+				],
+				links: [{ label: 'Self-hosting configuration', href: '/self-hosting/configuration' }]
+			},
+			{
+				heading: 'Scheduled jobs',
+				body: 'Ask the assistant for a reminder or a deferred turn. A job either posts your instructions as a reminder or continues the chat with them as a new turn, with the usual approvals. Fires, cancellations and expirations are announced in the chat, by web push and on linked Telegram.',
+				list: [
+					'Once, at a time or after a delay',
+					'Interval, repeating, at least a minute apart',
+					'Cron with five fields in your profile time zone',
+					'Condition: poll a read tool until a field matches or a deadline passes, for example “CI is passing”',
+					'Every job expires within 30 days; up to 10 active per conversation'
+				]
+			},
+			{
+				heading: 'Images and vision',
+				body: 'Attach PNG, JPEG, WebP or GIF images by button, paste or drag and drop, up to 10 MB each and 6 per message. Images are stored in your configured upload storage and served only to the conversation’s readers. Turn on “Model can see images” in the AI settings, which has a built-in probe, and the newest images are sent to a vision-capable model; otherwise the model gets a text note. The assistant can also file the images on an issue as a comment or attachment.',
+				list: [
+					'Vision is off by default and opt-in per workspace',
+					'Telegram photos are stored the same way',
+					'Served with nosniff and a script sandbox'
+				]
+			},
+			{
+				heading: 'Telegram',
+				body: 'The workspace owner saves a BotFather token and a numeric Telegram user-ID allowlist in Settings → Telegram. Each allowed person then links their own Telegram ID to their Kuayle account with a one-time code. The bot answers private messages only, and the web chat and Telegram share the same conversation records. It needs a publicly reachable HTTPS address for Telegram’s webhook.',
+				list: [
+					'Assistant chat with its issue tools, plus /new and /stop',
+					'Inline Approve and Deny buttons on pending approvals, decided as the linked user through the same path as the web card',
+					'Photos and image files become chat images; captions become the message',
+					'Voice notes and audio messages are transcribed when voice dictation is on',
+					'Up to 100 numeric user IDs; usernames and group IDs are refused, and an empty list permits nobody',
+					'Notices when a coding task is ready for review, completed, failed or blocked',
+					'Messages to a coding agent are approved on the web card only, not by button'
+				]
+			},
+			{
+				heading: 'Voice dictation',
+				body: 'Dictation is transcription only: no translation and no spoken replies. An optional internal service, started with the voice Compose profile, runs faster-whisper or Vosk on your own server. The owner picks one model in Settings → Voice and the microphone appears in the composer once it is ready. You review the transcript before sending it as an ordinary message, and no audio is stored.',
+				list: [
+					'faster-whisper base, small, medium or large-v3-turbo, or Vosk small English or Italian',
+					'Models are downloaded only from their publishers and verified against pinned digests',
+					'Recordings up to 5 minutes; one transcription at a time with a short queue',
+					'In the self-hosted stack the service publishes no port and is reachable only from the API'
+				]
+			},
+			{
+				heading: 'Approvals, commands and processes',
+				body: 'Actions that change something wait on an approval card in the chat. The approver’s role is checked when the request is made and again when it is approved, and each request, decision and outcome is written to the audit log. Commands and servers run on a Dev Machine you own, in a container without credentials.',
+				list: [
+					'Run one shell command after approval: read-only, or writing only to the chat’s own folder; 60 seconds by default, up to 600',
+					'Start a temporary machine for commands when you have none running',
+					'Start a server with a private, owner-only preview for up to 30 minutes, then read its status or stop it from chat or the card',
+					'Commands never commit or push; changes to a task branch go through a task follow-up',
+					'Requires Dev Machines'
+				]
+			},
+			{
+				heading: 'Repository scan tools',
+				body: 'For questions about code, the assistant reads a temporary, read-only checkout of a repository linked through the GitHub App. Results name the repository, ref and commit read, so a recorded answer shows what was looked at.',
+				list: [
+					'List files, find files by glob, grep with a regular expression, read a line range and list symbols',
+					'Respects .gitignore; links and traversal are blocked; size caps apply',
+					'The checkout is removed after 15 minutes',
+					'Can read an issue’s live task worktree, uncommitted changes included'
+				],
+				links: [{ label: 'GitHub integration', href: '/features/github-integration' }]
+			},
+			{
+				heading: 'Pull requests and releases',
+				body: 'Read the pull request Kuayle published for an issue’s task, then act on it. Reads need no approval; every change does, and needs a workspace owner or admin, or the task’s creator. A merge only goes through for a head that contains its base branch and whose checks passed.',
+				list: [
+					'Read pull request state, checks and review comments, with what blocks a merge and the next step',
+					'Reply to a review comment, resolve a thread, update the branch, mark ready or back to draft',
+					'Merge with the repository’s merge method; a branch behind its base is updated and the approval waits for the checks',
+					'List and read releases, and draft the next notes from merged pull requests in your own style skill',
+					'Publish a release (owners and admins) after a secret scan, with notes you can edit on the card, then follow its build',
+					'Ship in one approval (owners and admins): merge, wait for checks, publish the release and optionally upgrade; the upgrade step needs an instance administrator'
+				]
+			},
+			{
+				heading: 'Instance version and upgrade',
+				body: 'Ask which version is installed and what the latest release changes. Instance administrators can approve an upgrade from chat; it starts the same updater as Settings → Version, and the card follows progress while the instance restarts.',
+				list: [
+					'Only instance administrators can upgrade',
+					'Needs the in-app updater to be configured and a release newer than the installed one',
+					'Requests, refusals and results are audited'
+				],
+				links: [{ label: 'Updating Kuayle', href: '/self-hosting/updating' }]
+			},
+			{
+				heading: 'Control which tools exist',
+				body: 'Settings → Assistant lists every built-in tool with its description, whether it needs approval and whether it is available on this server. Owners and admins switch tools off per workspace; members see the list read-only. A disabled tool is not offered to the model, is refused if called anyway, and a pending approval for it fails when approved, from the web or Telegram.',
+				list: [
+					'Enforced on the server, not only in the interface',
+					'Session-only: personal access tokens cannot change switches',
+					'Research sub-tasks start switched off'
+				]
+			},
+			{
+				heading: 'Charts and widgets in chat',
+				body: 'In the web chat a finished reply can include a chart or a small interactive widget. Charts are drawn from a JSON spec, so no model text becomes HTML. HTML widgets run in an iframe sandboxed without same-origin access, under a content security policy that blocks network requests; this lowers the risk, but WebRTC blocking is not guaranteed in every browser.',
+				list: [
+					'Bar, line, area and pie charts, one to five series (a pie has exactly one)',
+					'Sandboxed HTML widgets, up to 64 KB, with inline scripts and styles only',
+					'A malformed or oversized block stays an ordinary code block',
+					'Charts and widgets render in the web chat only'
+				]
+			},
+			{
+				heading: 'Slack: connected, not delivering yet',
+				body: 'An owner or admin can connect one Slack workspace and map a team or project to a channel in Settings → Slack. Saved channels do not receive notifications yet; delivery is still pending, so use Telegram or web push for alerts today.',
+				list: [
+					'Working: install the Slack app, pick channels, save and remove mappings',
+					'Pending: posting notifications or assistant replies to those channels'
 				]
 			}
 		]
