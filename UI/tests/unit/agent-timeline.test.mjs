@@ -76,9 +76,10 @@ test('a task without a workflow is one step per attempt, oldest first', () => {
 	assert.deepEqual([queued[0].anchor, queued[0].harness, queued[0].status, queued[0].runs[0].id], [
 		'run-run-9',
 		'codex',
-		'running',
+		'waiting',
 		'run-9'
 	]);
+	assert.equal(stepDuration(queued[0], Date.parse(at(50))), undefined);
 	// A finished task's last attempt takes the task's end, an older one left
 	// unfinished reads as stopped.
 	const finished = attemptTimeline(task({ state: 'awaiting_review', run_id: 'run-2' }), [

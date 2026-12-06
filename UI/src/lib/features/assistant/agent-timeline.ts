@@ -30,6 +30,7 @@ function liveStatus(state: string): StepStatus {
 			return 'stopped';
 		case 'completed':
 			return 'done';
+		case 'queued':
 		case 'waiting_input':
 		case 'waiting_for_disk':
 		case 'blocked':
