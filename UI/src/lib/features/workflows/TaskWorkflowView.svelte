@@ -4,6 +4,7 @@
 	import { ExternalLink, RefreshCw } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
+	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import type { AgentTask } from '$lib/api/agent-tasks';
 	import { workflows, type TaskWorkflow, type WorkflowDecision } from '$lib/api/workflows';
@@ -19,6 +20,7 @@
 	import { statusLabel } from './labels';
 	import { decisionAnchor, roomBlocker, openRoomBlocker } from '../assistant/task-room';
 	import { pendingDecision } from './workflow-graph';
+	import { approvalSummary, type ApprovalState } from './workflow-approval';
 
 	// A task's workflow run: its chart (a pipeline's phases, or the built-in
 	// Standard flow) with the current step highlighted, and the decisions a
@@ -54,6 +56,18 @@
 	const overlay = $derived(chart?.overlay);
 	const ownerBlocker = $derived(roomBlocker(task));
 	const decision = $derived(run ? pendingDecision(run) : null);
+	const approval = $derived(pipeline ? approvalSummary(pipeline, chat.taskRooms[taskId] ?? []) : null);
+	const approvalLabels: Record<ApprovalState, () => string> = {
+		passed: m['workflows.approval.passed'],
+		failed: m['workflows.approval.failed'],
+		waiting: m['workflows.approval.waiting'],
+		unknown: m['workflows.approval.unknown'],
+		stale: m['workflows.approval.stale'],
+		changes_requested: m['workflows.approval.changes_requested'],
+		waived: m['workflows.approval.waived'],
+		unconfigured: m['workflows.approval.unconfigured'],
+		none: m['workflows.approval.none']
+	};
 	const blocker = $derived(pipeline && decision?.kind === 'limit' ? openRoomBlocker(chat.taskRooms[taskId] ?? [], task.pending_decisions) : undefined);
 	const nodeLabel = (id: string | null | undefined) =>
 		(id && (pipeline?.phases ?? run?.graph.nodes)?.find((node) => node.id === id)?.label) || id || '';
@@ -88,6 +102,28 @@
 		<div class="space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3" role="group" aria-label={nodeLabel(run.node)} data-testid="task-workflow-decision">
 			{#if blocker}
 				<RoomBlockerNotice post={blocker} {chat} onfollow={onopenpost} />
+			{:else if decision.kind === 'approval' && approval && pipeline}
+				<div class="space-y-2" data-testid="human-approval-brief" data-selectable="text">
+					<p class="text-sm font-medium">{m['workflows.approval.title']()}</p>
+					<p class="break-words text-sm">{chat.issue?.title || nodeLabel(run.node)}</p>
+					<dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+						<dt class="text-muted-foreground">{m['workflows.approval.review']()}</dt>
+						<dd data-testid="approval-review">{approvalLabels[approval.review]()}</dd>
+						<dt class="text-muted-foreground">CI</dt>
+						<dd data-testid="approval-ci">{approvalLabels[approval.ci]()}</dd>
+					</dl>
+					{#if approval.ciFailures.length}
+						<p class="break-words text-xs text-destructive">{m['workflows.approval.failing_checks']({ checks: approval.ciFailures.join(', ') })}</p>
+					{/if}
+					<p class="text-xs text-muted-foreground">{m['workflows.approval.effect']()}</p>
+				</div>
+				<Collapsible.Root class="mobile-touch-targets text-xs">
+					<Collapsible.Trigger class="cursor-pointer text-muted-foreground underline underline-offset-2">{m['workflows.approval.details']()}</Collapsible.Trigger>
+					<Collapsible.Content class="space-y-3 pt-2" data-testid="human-approval-details">
+						<p class="text-muted-foreground">{name} · {m['workflows.version']({ version: run.version })} · {m['workflows.task.iterations']({ count: run.iterations })}</p>
+						<PipelineRunDetails {pipeline} phase={null} done={false} room={chat.taskRooms[taskId] ?? []} runs={run.runs ?? []} />
+					</Collapsible.Content>
+				</Collapsible.Root>
 			{:else}<p class="text-sm">
 				{decision.kind === 'approval'
 					? m['workflows.task.waiting_approval']({ question: decision.question || nodeLabel(run.node) })
@@ -95,7 +131,7 @@
 			</p>{/if}
 			<div class="mobile-touch-targets flex flex-wrap gap-2">
 				{#if decision.kind === 'approval'}
-					<Button size="sm" disabled={deciding} onclick={() => decide('approve')}>{m['workflows.task.approve']()}</Button>
+					<Button size="sm" disabled={deciding} onclick={() => decide('approve')}>{m['workflows.approval.approve']()}</Button>
 				{:else}
 					<Button size="sm" variant={blocker ? 'outline' : 'default'} disabled={deciding} onclick={() => decide('continue')}
 						>{m['workflows.task.continue']()}</Button
