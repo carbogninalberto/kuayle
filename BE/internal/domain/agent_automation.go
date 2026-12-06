@@ -6,32 +6,33 @@ import (
 	"github.com/google/uuid"
 )
 
-// AgentAutomation delegates matching issues of a team to a coding agent. It
+// AgentAutomation delegates matching issues of a team or workspace to a coding agent. It
 // matches current issue state (a label and/or a status), optionally only during
 // one UTC hour or on a timezone-aware cron schedule. Unattended starts
 // require the workspace policy to allow them.
 type AgentAutomation struct {
-	ID            uuid.UUID  `json:"id" db:"id"`
-	WorkspaceID   uuid.UUID  `json:"workspace_id" db:"workspace_id"`
-	TeamID        uuid.UUID  `json:"team_id" db:"team_id"`
-	OwnerID       uuid.UUID  `json:"owner_id" db:"owner_id"`
-	Name          string     `json:"name" db:"name"`
-	Enabled       bool       `json:"enabled" db:"enabled"`
-	LabelID       *uuid.UUID `json:"label_id,omitempty" db:"label_id"`
-	StatusID      *uuid.UUID `json:"status_id,omitempty" db:"status_id"`
-	Instructions  string     `json:"instructions" db:"instructions"`
-	Unattended    bool       `json:"unattended" db:"unattended"`
-	RunHour       *int       `json:"run_hour,omitempty" db:"run_hour"`
-	WorkflowID    *uuid.UUID `json:"workflow_id,omitempty" db:"workflow_id"`
-	PinnedVersion *int       `json:"pinned_version,omitempty" db:"pinned_version"`
-	Cron          string     `json:"cron,omitempty" db:"cron"`
-	Timezone      string     `json:"timezone" db:"timezone"`
-	NextRunAt     *time.Time `json:"next_run_at,omitempty" db:"next_run_at"`
-	ScheduleError *string    `json:"schedule_error,omitempty" db:"schedule_error"`
-	LastCheckedAt *time.Time `json:"-" db:"last_checked_at"`
-	MaxActive     int        `json:"max_active" db:"max_active"`
-	CreatedAt     time.Time  `json:"created_at" db:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at" db:"updated_at"`
+	ID             uuid.UUID      `json:"id" db:"id"`
+	WorkspaceID    uuid.UUID      `json:"workspace_id" db:"workspace_id"`
+	TeamID         *uuid.UUID     `json:"team_id" db:"team_id"`
+	OwnerID        uuid.UUID      `json:"owner_id" db:"owner_id"`
+	Name           string         `json:"name" db:"name"`
+	Enabled        bool           `json:"enabled" db:"enabled"`
+	LabelID        *uuid.UUID     `json:"label_id,omitempty" db:"label_id"`
+	StatusID       *uuid.UUID     `json:"status_id,omitempty" db:"status_id"`
+	StatusCategory StatusCategory `json:"status_category,omitempty" db:"status_category"`
+	Instructions   string         `json:"instructions" db:"instructions"`
+	Unattended     bool           `json:"unattended" db:"unattended"`
+	RunHour        *int           `json:"run_hour,omitempty" db:"run_hour"`
+	WorkflowID     *uuid.UUID     `json:"workflow_id,omitempty" db:"workflow_id"`
+	PinnedVersion  *int           `json:"pinned_version,omitempty" db:"pinned_version"`
+	Cron           string         `json:"cron,omitempty" db:"cron"`
+	Timezone       string         `json:"timezone" db:"timezone"`
+	NextRunAt      *time.Time     `json:"next_run_at,omitempty" db:"next_run_at"`
+	ScheduleError  *string        `json:"schedule_error,omitempty" db:"schedule_error"`
+	LastCheckedAt  *time.Time     `json:"-" db:"last_checked_at"`
+	MaxActive      int            `json:"max_active" db:"max_active"`
+	CreatedAt      time.Time      `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at" db:"updated_at"`
 }
 
 type AgentAutomationRun struct {

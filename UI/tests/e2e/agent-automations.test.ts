@@ -232,3 +232,31 @@ for (const pipelines of [false, true])
 		await section.getByRole('combobox', { name: 'Workflow', exact: true }).click();
 		await expect(page.getByRole('option')).toHaveText(['Issue default', ...(pipelines ? ['Review loop', 'Team'] : [])]);
 	});
+
+for (const width of [1440, 390]) {
+ test(`one workspace rule covers existing and future teams at ${width}px`, async ({ page }, testInfo) => {
+  const state = await mockAutomationsApi(page, { pipelines: true });
+  await page.setViewportSize({ width, height: 1000 });
+  await page.goto('/test/settings/dev-machines?tab=automations');
+  const section = page.getByRole('region', { name: 'Automations' });
+  await section.getByRole('button', { name: 'New automation' }).click();
+  await section.getByLabel('Name', { exact: true }).fill('Workspace pickup');
+  await section.getByRole('combobox', { name: 'Team', exact: true }).click();
+  await page.getByRole('option', { name: 'All teams (including future teams)', exact: true }).click();
+  await section.getByLabel('Instructions for the agent', { exact: true }).fill('Implement, review and wait for human merge approval.');
+  await section.getByRole('combobox', { name: 'Workflow', exact: true }).click();
+  await page.getByRole('option', { name: 'Review loop', exact: true }).click();
+  const create = section.getByRole('button', { name: 'Create automation', exact: true });
+  await expect(create).toBeDisabled();
+  await section.getByRole('combobox', { name: 'Label', exact: true }).click();
+  await page.getByRole('option', { name: 'agent', exact: true }).click();
+  await expect(section.getByRole('combobox', { name: 'Status category', exact: true })).toContainText('Unstarted');
+  await create.click();
+  await expect.poll(() => state.created.length).toBe(1);
+  expect(state.created[0]).toMatchObject({ label_id: labelId, status_category: 'unstarted', workflow_id: workflowId, version_policy: 'latest', max_active: 1 });
+  expect(state.created[0]).not.toHaveProperty('team_id');
+  expect(state.created[0]).not.toHaveProperty('status_id');
+  await expect(section.getByText(/All teams \(including future teams\).*Unstarted/)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('workspace-pickup.png'), animations: 'disabled' });
+ });
+}
