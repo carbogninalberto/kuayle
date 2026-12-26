@@ -15,6 +15,8 @@ const ROUTES = [
 	'/features/cycles',
 	'/features/projects',
 	'/features/github-integration',
+	'/features/forge-integrations',
+	'/features/jira-import',
 	'/features/real-time-sync',
 	'/features/keyboard-shortcuts',
 	'/features/views-and-triage',

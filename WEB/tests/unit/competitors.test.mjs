@@ -122,3 +122,66 @@ test('vendors that publish only monthly prices are costed at monthly billing, ne
 	const linear = competitors.find((competitor) => competitor.slug === 'linear');
 	assert.equal(annualCostAtMonthlyBilling(linear, 25), null);
 });
+
+test('Kuayle facts describe the shipped Jira importer and Git forge connections', async () => {
+	const { KUAYLE } = await import('../../src/lib/data/kuayle-facts.ts');
+	assert.equal(KUAYLE.importers.mark, 'partial');
+	assert.match(KUAYLE.importers.text, /Jira Cloud and Server\/Data Center/);
+	assert.match(KUAYLE.importers.text, /No Linear, CSV or GitHub Issues importer/);
+	assert.equal(KUAYLE.gitForges.mark, 'partial');
+	for (const forge of ['GitLab', 'Gitea', 'Forgejo']) {
+		assert.match(KUAYLE.gitForges.text, new RegExp(forge));
+	}
+	assert.match(KUAYLE.gitForges.text, /No Bitbucket/);
+});
+
+test('every part of an alternative page agrees with the Kuayle facts', async () => {
+	const { alternativePages } = await import('../../src/lib/data/alternative-pages.ts');
+	const text = (page) =>
+		[
+			page.intro,
+			page.difference,
+			...page.whyLeave.map((item) => `${item.heading} ${item.body}`),
+			...page.rows.map((row) => `${row.dimension} ${row.text}`),
+			...page.stayIf,
+			...page.switchIf,
+			...page.faq.map((item) => `${item.question} ${item.answer}`),
+			...(page.migration ?? []).map((step) => `${step.heading} ${step.body}`)
+		].join('\n');
+	for (const page of alternativePages) {
+		const content = text(page);
+		assert.doesNotMatch(content, /no built-in jira importer/i, `${page.competitor} denies the Jira importer`);
+		assert.doesNotMatch(content, /(gitlab|gitea|forgejo)[^.]*(not supported|not yet)/i, `${page.competitor} denies a shipped forge`);
+		assert.doesNotMatch([...page.stayIf, ...page.switchIf].join('\n'), /(pull|merge)[- ]request linking with[^.]*(gitlab|gitea|forgejo)/i, `${page.competitor} lists a shipped forge as a gap`);
+	}
+	const jira = alternativePages.find((page) => page.competitor === 'jira');
+	assert.match(text(jira), /Settings → Import/);
+	assert.match(text(jira), /JQL/);
+	assert.match(text(jira), /Server\/Data Center/);
+	const gitlab = alternativePages.find((page) => page.competitor === 'gitlab');
+	assert.match(text(gitlab), /Settings → Forge integrations/);
+	assert.match(text(gitlab), /Gitea or Forgejo/);
+	for (const page of alternativePages.filter((item) => !['jira', 'linear'].includes(item.competitor))) {
+		assert.doesNotMatch(text(page), /Kuayle has no built-in Jira/i);
+	}
+});
+
+test('the Jira importer and forge feature pages are registered, dated and say what is not shipped', async () => {
+	const { features } = await import('../../src/lib/data/features.ts');
+	const { readFile } = await import('node:fs/promises');
+	const dates = JSON.parse(await readFile(new URL('../../src/lib/data/content-modified.json', import.meta.url), 'utf8'));
+	const body = (slug) => features[slug].sections.map((section) => `${section.heading} ${section.body} ${(section.list ?? []).join(' ')}`).join('\n');
+	for (const slug of ['jira-import', 'forge-integrations', 'github-integration']) {
+		assert.equal(features[slug].slug, slug);
+		assert.ok(dates[`/features/${slug}`], `${slug} has a modification date`);
+	}
+	assert.match(body('jira-import'), /dry-run preview/i);
+	assert.match(body('jira-import'), /JQL/);
+	assert.match(body('jira-import'), /Linear, CSV and GitHub Issues importers are not shipped/);
+	assert.match(body('forge-integrations'), /GitLab, Gitea and Forgejo|Gitea and Forgejo/);
+	assert.match(body('forge-integrations'), /No Bitbucket/);
+	const bot = body('github-integration');
+	for (const topic of [/name and picture/, /ability/i, /@mention/, /CI failure/, /Merge and release/, /App setup checker/, /merge method/i]) {
+		assert.match(bot, topic);
+	}
+});
