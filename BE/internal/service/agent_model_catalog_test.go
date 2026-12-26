@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,6 +106,9 @@ func catalogService(t *testing.T, store *devMachineStoreFake, up *goPlanUpstream
 	svc.SetModelDiscovery(true)
 	clock := &catalogClock{now: time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)}
 	svc.openCodeGo.now = clock.Now
+	// No Codex CLI, whatever the machine running the tests has installed.
+	svc.codexModels.now = clock.Now
+	svc.codexModels.read = func(context.Context) ([]byte, error) { return nil, exec.ErrNotFound }
 	if up != nil {
 		svc.openCodeGo.url = up.server.URL + "/inference/go/v1/models"
 	}

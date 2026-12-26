@@ -20,7 +20,8 @@ import (
 
 // The model catalog is what the model field of a profile or task suggests for
 // a coding agent. OpenCode's comes from the public model list of its Go plan;
-// Codex and Claude Code suggest what the workspace already configured. The
+// Codex and Claude Code suggest what the workspace already configured, and
+// Codex on its own sign-in also the models its CLI ships (codexModelList). The
 // field stays free text everywhere: the catalog helps, it never limits what
 // can be typed.
 
@@ -47,6 +48,7 @@ const (
 
 	catalogSourceOpenCodeGo = "opencode-go"
 	catalogSourceWorkspace  = "workspace"
+	catalogSourceCodex      = "codex"
 )
 
 var errCatalogFetch = errors.New("the model list could not be read")
@@ -244,6 +246,15 @@ func parseOpenCodeGoModels(body []byte) []dto.AgentCatalogModel {
 // are dropped. Off, which passes no variant and so runs the model's default,
 // is always allowed. Empty means the model's efforts are not known.
 func kuayleEfforts(upstream []string) []string {
+	efforts := knownEfforts(upstream)
+	if len(efforts) > 0 && efforts[0] != "off" {
+		efforts = append([]string{"off"}, efforts...)
+	}
+	return efforts
+}
+
+// knownEfforts are the upstream values Kuayle has a level for, in its order.
+func knownEfforts(upstream []string) []string {
 	allowed := map[string]bool{}
 	for _, value := range upstream {
 		if value == "none" {
@@ -254,10 +265,6 @@ func kuayleEfforts(upstream []string) []string {
 		}
 	}
 	efforts := []string{}
-	if len(allowed) == 0 {
-		return efforts
-	}
-	allowed["off"] = true
 	for _, level := range modelThinkingLevels {
 		if allowed[level] {
 			efforts = append(efforts, level)
@@ -305,14 +312,19 @@ func (s *DevMachineService) AgentModelCatalog(ctx context.Context, workspaceID u
 			catalog.UpdatedAt = &fetched
 		}
 	case harnessRunsOnModelServer(harness):
-		models, err := s.workspaceModels(ctx, workspaceID, harness)
+		models, ownSignIn, err := s.workspaceModels(ctx, workspaceID, harness)
 		if err != nil {
 			return nil, err
 		}
-		catalog.Models = models
 		if len(models) > 0 {
 			catalog.Source = catalogSourceWorkspace
 		}
+		if harness == "codex" && ownSignIn {
+			if bundled := s.codexModels.list(); len(bundled) > 0 {
+				models, catalog.Source = addCodexModels(models, bundled), catalogSourceCodex
+			}
+		}
+		catalog.Models = models
 	}
 	return catalog, nil
 }
@@ -323,13 +335,13 @@ func (s *DevMachineService) AgentModelCatalog(ctx context.Context, workspaceID u
 // profile and refuses a model outside its list, so that list is the answer.
 // Otherwise the harness runs on its own sign-in, which takes any model: the
 // models of every server that speaks its protocol and the workspace's default
-// model for the agent are all suggestions.
-func (s *DevMachineService) workspaceModels(ctx context.Context, workspaceID uuid.UUID, harness string) ([]dto.AgentCatalogModel, error) {
+// model for the agent are all suggestions, and ownSignIn is true.
+func (s *DevMachineService) workspaceModels(ctx context.Context, workspaceID uuid.UUID, harness string) (models []dto.AgentCatalogModel, ownSignIn bool, err error) {
 	servers, err := s.store.ListModelServers(ctx, workspaceID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	models := []dto.AgentCatalogModel{}
+	models = []dto.AgentCatalogModel{}
 	indexes := map[string]int{}
 	add := func(names map[string]string, values ...string) {
 		for _, id := range values {
@@ -347,11 +359,13 @@ func (s *DevMachineService) workspaceModels(ctx context.Context, workspaceID uui
 			}
 		}
 	}
+	ownSignIn = true
 	for _, server := range servers {
 		if server.IsDefault && server.Serves(harness) {
+			ownSignIn = false
 			if listed := server.ModelList(); len(listed) > 0 {
 				add(server.ModelDisplayNames(), listed...)
-				return models, nil
+				return models, false, nil
 			}
 		}
 	}
@@ -363,14 +377,14 @@ func (s *DevMachineService) workspaceModels(ctx context.Context, workspaceID uui
 	}
 	defaults, err := s.store.ListAgentModelDefaults(ctx, workspaceID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, value := range defaults {
 		if value.Provider == harness {
 			add(nil, value.Model)
 		}
 	}
-	return models, nil
+	return models, ownSignIn, nil
 }
 
 // validateCatalogModel checks a model and effort a user is saving against the
