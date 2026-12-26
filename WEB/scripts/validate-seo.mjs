@@ -11,6 +11,7 @@ const ROUTES = [
 	'/',
 	'/features',
 	'/features/issue-tracking',
+	'/features/assistant',
 	'/features/cycles',
 	'/features/projects',
 	'/features/github-integration',

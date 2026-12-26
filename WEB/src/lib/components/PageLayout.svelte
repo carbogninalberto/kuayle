@@ -119,8 +119,8 @@
 										<a
 											class="text-brand-300 underline-offset-4 hover:underline"
 											href={link.href}
-											target="_blank"
-											rel="noopener noreferrer">{link.label}</a
+											target={link.href.startsWith('/') ? undefined : '_blank'}
+											rel={link.href.startsWith('/') ? undefined : 'noopener noreferrer'}>{link.label}</a
 										>
 									</li>
 								{/each}
