@@ -274,7 +274,8 @@ type AgentCatalogModel struct {
 
 // AgentModelCatalogResponse lists the models known for a coding agent. Source
 // says where they come from: "opencode-go" (OpenCode's public Go plan list),
-// "workspace" (model servers and the agent's default) or "" (none known).
+// "workspace" (model servers and the agent's default), "codex" (the Codex
+// CLI's own list, after any workspace models) or "" (none known).
 // Stale marks a list kept from an earlier fetch because the last one failed;
 // Unavailable means no list could be read at all. The field stays free text.
 type AgentModelCatalogResponse struct {

@@ -114,6 +114,8 @@ type DevMachineService struct {
 	modelClient *http.Client
 	// openCodeGo caches OpenCode's Go plan model list; see AgentModelCatalog.
 	openCodeGo *openCodeGoCatalog
+	// codexModels keeps the Codex CLI's own model list; see AgentModelCatalog.
+	codexModels *codexModelList
 	// diskQuotaMode is the configured workspace disk quota mode.
 	diskQuotaMode string
 	// migrationActions persists named migration actions (KUA-181); see
@@ -148,6 +150,7 @@ func NewDevMachineService(store repository.DevMachineStore, agents *agent.Regist
 		// Set here, not on first use: catalog requests read it concurrently.
 		modelClient:  newAIProviderClient(false),
 		openCodeGo:   newOpenCodeGoCatalog(),
+		codexModels:  newCodexModelList(),
 		codexDevices: newCodexDeviceLogins(),
 	}
 }

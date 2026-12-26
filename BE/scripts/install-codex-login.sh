@@ -1,10 +1,10 @@
 #!/bin/sh
 # Install only the native executable used for ChatGPT device authorization.
 set -eu
-version=0.169.0
+version=0.180.0
 case "$1" in
-    amd64) platform=x64; triple=x86_64; integrity='o05NyAOCDygSPRo1yinzxvkRSdmsZyBD9E7mbpmjRanSfM8lypqWtQgEo4XfNkwhuCR2aFu8mlGOsQGFXVbVww==' ;;
-    arm64) platform=arm64; triple=aarch64; integrity='NZ/DaQUpcQmxmqee7Z9uC1rzw3GhSbooawcaTe1LN5Yk+WlinUKGdTXJgClRT/9ogQEEM9TWxYzvxPfj5G/xFg==' ;;
+    amd64) platform=x64; triple=x86_64; integrity='J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg==' ;;
+    arm64) platform=arm64; triple=aarch64; integrity='8biBqj5XLrjfB1PKB5/WlZjKUGhQ8koRBVi5CIRwg97ZXlcd039vizJ3gOfr/3z/0sUaI+9Rx8GVEtS+fsQ5sA==' ;;
     *) echo "Unsupported Codex architecture: $1" >&2; exit 1 ;;
 esac
 archive=$(mktemp)

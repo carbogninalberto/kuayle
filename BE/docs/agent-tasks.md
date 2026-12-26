@@ -3218,7 +3218,7 @@ profile or task can choose for a coding agent, each with the effort levels it
 allows: for OpenCode the public model list of its Go plan, which the API
 server fetches from `opencode.ai` and caches in memory for an hour; for Codex
 and Claude Code the models the workspace's model servers and agent defaults
-already name. It always answers `200`: when the upstream cannot be reached
+already name, and for Codex on its own sign-in also the models its CLI ships. It always answers `200`: when the upstream cannot be reached
 the last good list is marked `stale`, or the list is empty and `unavailable`,
 and every model field stays free text. Sources, caching, the refresh rate
 limit and the behaviour with blocked egress are in
