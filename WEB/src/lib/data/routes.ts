@@ -96,7 +96,8 @@ export const HUBS: Record<string, Hub> = {
 			{ slug: 'sso-and-scim', label: 'SSO, SCIM & Passkeys', href: '/features/sso-and-scim', description: 'OIDC and SAML 2.0 single sign-on, SCIM 2.0 provisioning and passkeys, configured per workspace.' },
 			{ slug: 'analytics-insights', label: 'Analytics & Insights', href: '/features/analytics-insights', description: 'Workspace and team overviews, burn-up trends, and configurable issue insights.' },
 			{ slug: 'dev-machines', label: 'Dev Machines', href: '/features/dev-machines', description: 'Opt-in isolated Ubuntu machines with a terminal, agent providers and issue worktrees.' },
-			{ slug: 'developer-platform', label: 'Developer Platform', href: '/features/developer-platform', description: 'The kuayle CLI, the MCP server for coding agents, the HTTP API and signed webhooks.' }
+			{ slug: 'developer-platform', label: 'Developer Platform', href: '/features/developer-platform', description: 'The kuayle CLI, the MCP server for coding agents, the HTTP API and signed webhooks.' },
+			{ slug: 'wiki', label: 'Wiki', href: '/features/wiki', description: 'Team and project wikis with a folder tree, version history, read-only publishing, backlinks and a daily registry.' }
 		]
 	},
 	selfHosting: {

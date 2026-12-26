@@ -101,6 +101,7 @@ export const KUAYLE_FEATURE_GROUPS: { group: string; blurb: string; items: { lab
 		blurb: 'Work in one place.',
 		items: [
 			{ label: 'Threaded comments and @mentions', href: '/features/issue-tracking' },
+			{ label: 'Team and project wikis', href: '/features/wiki' },
 			{ label: 'Saved views and triage inbox', href: '/features/views-and-triage' },
 			{ label: 'Real-time sync', href: '/features/real-time-sync' },
 			{ label: 'Keyboard shortcuts and ⌘K', href: '/features/keyboard-shortcuts' },
