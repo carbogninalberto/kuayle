@@ -514,34 +514,100 @@ test('conversation at desktop and phone widths in both themes', async ({ page },
 	}
 });
 
-test('the owner approves a pipeline task waiting for approval', async ({ page }) => {
-	const approval = {
-		...view,
-		graph: {
-			...view.graph,
-			phases: [
-				...view.graph.phases.slice(0, 2),
-				{ id: 'approval', label: 'Approval', owner: 'human', checks: [{ id: 'owner', fact: 'approved', required: true }] },
-				view.graph.phases[2]
-			]
-		},
-		node: 'approval',
-		status: 'waiting',
-		sequence: 9,
-		can_decide: true,
-		task_state: 'awaiting_review'
-	};
-	const { state } = await fixture(page, approval);
-	await page.setViewportSize({ width: 1280, height: 900 });
+const approvalView = {
+	...view,
+	graph: {
+		...view.graph,
+		phases: [
+			...view.graph.phases.slice(0, 2),
+			{ id: 'ci', label: 'CI', owner: 'kuayle', checks: [{ id: 'ci', fact: 'ci_green', required: true }] },
+			{ id: 'approval', label: 'Approval', owner: 'human', checks: [{ id: 'owner', fact: 'approved', required: true }] },
+			view.graph.phases[2]
+		]
+	},
+	node: 'approval', status: 'waiting', sequence: 9, can_decide: true, task_state: 'awaiting_review'
+};
+
+for (const device of ['desktop', 'phone'] as const) {
+	for (const theme of ['light', 'dark'] as const) {
+		test(`human approval brief on ${device} in ${theme}`, async ({ page }, testInfo) => {
+			const { state } = await fixture(page, approvalView);
+			state.room = [
+				post(1, 'kuayle', 'fact', '', { data: { fact: 'pr_exists', value: true } }),
+				post(2, 'kuayle', 'fact', '', { data: { fact: 'head_sha', value: 'abc1234def5678' } }),
+				post(3, 'kuayle', 'fact', '', { data: { fact: 'ci_green', value: { state: 'passing', head: 'abc1234def5678', failing: [] } } }),
+				member(4, 'reviewer', 'run-rev-1', 'verdict', 'Search is covered.', { data: { verdict: 'approve', commit: 'abc1234def5678' } })
+			];
+			await page.setViewportSize(device === 'desktop' ? { width: 1280, height: 900 } : { width: 390, height: 844 });
+			await page.route('**/api/preferences', (route) => route.fulfill({ json: {
+				theme_mode: theme, light_theme: 'light', dark_theme: 'dark', font_size: 'default', pointer_cursors: true
+			} }));
+			await page.addInitScript((theme) => {
+				localStorage.setItem('kuayle-preferences', JSON.stringify({ themeMode: theme }));
+			}, theme);
+			await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
+			await expect(page.locator('html')).toHaveClass(new RegExp(`(^| )${theme}( |$)`));
+			const agents = page.getByRole('region', { name: 'Agents', exact: true });
+			if (!(await agents.isVisible())) await openPanel(page, 'Agents');
+			const decision = agents.getByTestId('task-workflow-decision');
+			await expect(decision).toBeVisible();
+			await expect.poll(() => state.reads.length).toBeGreaterThan(0);
+			await page.screenshot({ path: testInfo.outputPath('approval.png'), animations: 'disabled' });
+			await expect(decision).toContainText('Ready for your review');
+			const brief = decision.getByTestId('human-approval-brief');
+			await expect(brief).toContainText('Implement search');
+			await expect(brief.getByTestId('approval-review')).toHaveText('Passed');
+			await expect(brief.getByTestId('approval-ci')).toHaveText('Passed');
+			await expect(brief).not.toContainText('abc1234');
+			const details = decision.getByRole('button', { name: 'Technical details', exact: true });
+			await expect(details).toHaveAttribute('aria-expanded', 'false');
+			await details.focus();
+			await page.keyboard.press('Enter');
+			await expect(details).toHaveAttribute('aria-expanded', 'true');
+			await expect(decision.getByTestId('human-approval-details')).toContainText('Team');
+			await page.keyboard.press('Enter');
+			await details.evaluate((element) => element.blur());
+			const approve = decision.getByRole('button', { name: 'Approve for merge', exact: true });
+			await expect(decision).toContainText('Kuayle will merge it once the remaining checks pass.');
+			if (device === 'phone') {
+				const box = (await approve.boundingBox())!;
+				expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+			}
+			await page.screenshot({ path: testInfo.outputPath('approval.png'), animations: 'disabled' });
+			await approve.click();
+			await expect.poll(() => state.decisions).toEqual([{ sequence: 9, decision: 'approve' }]);
+		});
+	}
+}
+
+test('human approval names failed checks without putting revision identifiers in the brief', async ({ page }, testInfo) => {
+	const { state } = await fixture(page, approvalView);
+	state.room = [
+		post(1, 'kuayle', 'fact', '', { data: { fact: 'pr_exists', value: true } }),
+		post(2, 'kuayle', 'fact', '', { data: { fact: 'head_sha', value: 'abc1234def5678' } }),
+		post(3, 'kuayle', 'fact', '1 check(s) failed on abc1234: Unit tests.', {
+			data: { fact: 'ci_green', value: { state: 'failing', head: 'abc1234def5678', failing: ['Unit tests'] } }
+		})
+	];
 	await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
-	const agents = page.getByRole('region', { name: 'Agents', exact: true });
-	await expect(agents.getByRole('button', { name: /Team v1 · Waiting · Approval/ })).toBeVisible();
-	await expect(agents.getByTestId('task-workflow-chart')).toHaveCount(0);
-	const decision = agents.getByTestId('task-workflow-decision');
-	await expect(decision).toContainText('Waiting for an approval: Approval');
-	await expect(decision.getByRole('button', { name: 'Deny' })).toHaveCount(0);
-	await decision.getByRole('button', { name: 'Approve' }).click();
-	await expect.poll(() => state.decisions).toEqual([{ sequence: 9, decision: 'approve' }]);
+	const brief = page.getByTestId('human-approval-brief');
+	await expect(brief.getByTestId('approval-review')).toHaveText('Not recorded');
+	await expect(brief.getByTestId('approval-ci')).toHaveText('Failed');
+	await expect(brief).toContainText('Failed checks: Unit tests');
+	await expect(brief).not.toContainText('abc1234');
+	await expect(page.getByTestId('human-approval-details')).not.toBeVisible();
+	await page.getByRole('button', { name: 'Technical details', exact: true }).click();
+	await expect(page.getByTestId('human-approval-details')).toContainText('1 check(s) failed on abc1234');
+	await page.screenshot({ path: testInfo.outputPath('failed-check-details.png'), animations: 'disabled' });
+	expect(state.decisions).toEqual([]);
+});
+
+test('human approval remains unavailable when the server disallows a decision', async ({ page }) => {
+	await fixture(page, { ...approvalView, can_decide: false });
+	await page.goto('/test/assistant?conversation=chat-1&agent=task-1');
+	await expect(page.getByRole('region', { name: 'Agents', exact: true })).toBeVisible();
+	await expect(page.getByTestId('human-approval-brief')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Approve for merge', exact: true })).toHaveCount(0);
 });
 
 for (const [status, paused_at] of [['Paused', at(3)], ['Blocked', null]] as const) {
