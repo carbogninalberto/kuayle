@@ -5,13 +5,13 @@ target_arch=${1:-${TARGETARCH:-}}
 case "$target_arch" in
   amd64)
     goose_arch=x86_64
-    goose_sha256=442bc7ce579e12f01bc9725295445bfc4ac50ee49a01331a31884abd6e59f7b7
+    goose_sha256=a0a1f491f9adf74ed78ba81c0b75465aac3d7ff41dade4ff38c818336ad36b00
     kimi_arch=x86_64
     kimi_sha256=a676204f7804ed5dae87652a9d66f578e0718d5026c9cb1bfa32b9a5eace4208
     ;;
   arm64)
     goose_arch=aarch64
-    goose_sha256=ec0cbcb6676dcc4d138fa12ad4bafefdbb989d97734d62a7be91621ec879d3f9
+    goose_sha256=a07eded07570c758fa02942dadbdb86a2496c9361fad800a51eeae352fe657e3
     kimi_arch=aarch64
     kimi_sha256=9e06eea96273600aed485b1f0bedda95b7084db4f22cf28614fe20138933507a
     ;;
@@ -21,12 +21,12 @@ case "$target_arch" in
     ;;
 esac
 
-CLAUDE_CODE_VERSION=2.1.332
-OPENCODE_VERSION=2.4.1
-CODEX_VERSION=0.172.0
+CLAUDE_CODE_VERSION=2.1.358
+OPENCODE_VERSION=2.6.7
+CODEX_VERSION=0.180.0
 PI_VERSION=1.11.0
-QWEN_VERSION=0.28.4
-GOOSE_VERSION=1.61.0
+QWEN_VERSION=0.31.1
+GOOSE_VERSION=1.64.0
 KIMI_VERSION=1.52.0
 
 # Crush is built from source in the image (see the crush-build stage) and only verified here.

@@ -1,5 +1,16 @@
 [
   {
+    "tag_name": "v0.5.0",
+    "html_url": "https://github.com/carbogninalberto/kuayle/releases/tag/v0.5.0",
+    "body": "## What's changed\n\n### Before you upgrade\n\n- **Back up your database and save any graph workflows you need.** Migration 216 removes graph versions, including edited copies of Standard. Pipelines stay in place. Tasks keep their history and continue on the built-in Standard flow. Check paused tasks for a required retry and review automation defaults. (#431, #440)\n- **Save anything you need from machine snapshots.** Migration 215 removes Development Environment snapshots, the embedded IDE, remote browser and activity collector. Workspace volumes stay in place. Rolling back the schema won’t restore deleted records. (#430)\n- **Apply migrations 215–221 in order.** Before downgrading 221, remove workspace-wide and status-category automation rules. (#446)\n\n### New\n\n- **Pick up issues across teams.** Select All teams and a workspace label, then optionally filter by status category. The rule covers future teams and checks the owner’s access to each issue’s team. (#446)\n- **See what you’re approving.** The pipeline card shows the issue, review verdict and CI status before you approve a revision for merge. Open Technical details to see the reasons behind the checks. (#445)\n\n### Improvements\n\n- **One machine for the terminal and built-in agents.** When a workspace allows sudo, autonomous built-in agents can run inside the agent terminal. Custom providers, interactive runs, in-flight attempts and machines without an eligible terminal keep their per-run containers. Task machines now belong to one person, so plan for more machines if several people work at once. Local placement now tracks capacity per execution target. This release adds the worker protocol, with remote placement still to come. (#430, #441, #442, #443)\n- **New guides on kuayle.com.** Find setup instructions for backups, updates, push notifications, SSO and SCIM, plus guides to the wiki, assistant, CLI, MCP, Jira imports and Git forge integrations. The issue and agent pages now cover undo, pipelines and task history. (#433, #434, #435, #436, #437, #438, #439)\n\n### Fixes\n\n- **Queued attempts show as waiting.** Their timer stays off until work starts. (#444)\n- **Codex lists models for ChatGPT sign-ins.** The picker shows models and effort levels bundled with the CLI. A configured Codex model server still supplies its own list. (#447, KUA-347)\n- **Updated dependencies** in the application, CLI and machine images. (#448)\n\n### New contributor\n\nThanks @JohnnyBoomKek for your first Kuayle contributions, from fixing queued timers to improving merge approvals and adding workspace-wide issue pickup! (#444, #445, #446)\n",
+    "published_at": "2026-12-26T22:59:55Z",
+    "prerelease": false,
+    "force_upgrade": false,
+    "minimum_supported_version": null,
+    "upgrade_url": "https://github.com/carbogninalberto/kuayle/releases/tag/v0.5.0",
+    "upgrade_message": null
+  },
+  {
     "tag_name": "v0.4.4",
     "html_url": "https://github.com/carbogninalberto/kuayle/releases/tag/v0.4.4",
     "body": "## What's changed\n\n### Fixes\n\n- **The settings sidebar scrolls again.** (#429, KUA-335)\n  - When the navigation is taller than the window, the sidebar scrolls so every entry stays reachable, including \"Instance configuration\" at the bottom.\n- **Codex, Pi, Goose and Crush show their own logos again.** (#428, KUA-336)\n  - Each of the four agents renders its icon wherever agents are listed, instead of a missing placeholder or the generic fallback.\n  - Sizing and alignment match the other agent icons, including in compact and list views; agents without a configured icon keep the existing fallback.",
@@ -1086,17 +1097,6 @@
     "force_upgrade": false,
     "minimum_supported_version": null,
     "upgrade_url": "https://github.com/carbogninalberto/kuayle/releases/tag/v0.0.11",
-    "upgrade_message": null
-  },
-  {
-    "tag_name": "v0.0.10",
-    "html_url": "https://github.com/carbogninalberto/kuayle/releases/tag/v0.0.10",
-    "body": "## What's Changed\r\n* Alberto/kua 30 improvementtoast make toasts to look way nicer by @carbogninalberto in https://github.com/carbogninalberto/kuayle/pull/26\r\n* fix(release-notice): use dvh units to prevent modal overflow by @carbogninalberto in https://github.com/carbogninalberto/kuayle/pull/27\r\n\r\n\r\n**Full Changelog**: https://github.com/carbogninalberto/kuayle/compare/v0.0.9...v0.0.10",
-    "published_at": "2026-07-06T19:59:30Z",
-    "prerelease": false,
-    "force_upgrade": false,
-    "minimum_supported_version": null,
-    "upgrade_url": "https://github.com/carbogninalberto/kuayle/releases/tag/v0.0.10",
     "upgrade_message": null
   }
 ]
