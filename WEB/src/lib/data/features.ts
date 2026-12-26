@@ -236,7 +236,7 @@ export const features: ContentRegistry = {
 		slug: 'real-time-sync',
 		title: 'Real-Time Sync — Kuayle',
 		description:
-			'Issue, comment, cycle, view and GitHub events are sent to connected workspace clients over WebSockets.',
+			'Issue, comment, cycle, view and GitHub events are sent to connected workspace clients over WebSockets, with Web Push and an installable app for notifications.',
 		heading: 'Real-Time Sync',
 		intro:
 			'Kuayle uses a workspace-scoped WebSocket connection to announce changes. The frontend updates local issue data or reloads the affected resource when it receives a supported event.',
@@ -266,8 +266,31 @@ export const features: ContentRegistry = {
 					'Real-time notification delivery',
 					'Issue subscriptions for change notifications',
 					'Inbox with snooze, read status, and archive',
-					'In-app delivery; email notifications are not implemented'
+					'In-app delivery over WebSockets, plus Web Push to enrolled devices; email notifications are not implemented'
 				]
+			},
+			{
+				heading: 'Web Push notifications',
+				body: 'With Web Push enabled, notifications also reach members whose browser or installed app is closed. A sysadmin generates a VAPID key pair, enters a contact and enables Web Push in Settings → Push notifications; the key pair is stored encrypted, and the three VAPID variables can manage it from the environment instead. Each member then enrolls individual devices in Settings → Preferences, and can revoke the current device or pause push on all devices. The page needs a secure context (HTTPS), and the backend needs outbound HTTPS on port 443 to the browser push services.',
+				list: [
+					'VAPID keys — generated in the app or with the backend image’s vapid-keys command',
+					'Per-device enrollment — each browser or installed app opts in on its own',
+					'Send test notification — shows how many of your devices accepted or failed delivery',
+					'Every push shows a system notification; Kuayle sends no silent pushes',
+					'Regenerating the key pair needs confirmation, and every device must enable push again afterwards',
+					'iOS and iPadOS 16.4 or later deliver push only to the app launched from the Home Screen; Safari tabs and Telegram’s in-app browser receive none'
+				]
+			},
+			{
+				heading: 'Installable app and offline shell',
+				body: 'Kuayle ships a web app manifest and a service worker, so supported browsers can install it as a standalone app. The worker precaches only the built app shell and public icons and shows a static offline page when a navigation cannot reach the server. API data, WebSockets, authenticated responses and page HTML always go to the network and are never cached. A new version waits until you choose to reload, or until every Kuayle tab has closed. Kuayle does not work offline: the offline shell only replaces a browser error page.',
+				list: [
+					'Web app manifest with standalone display and install icons',
+					'Service worker with a cache-first app shell and an offline fallback page',
+					'Notification clicks open the matching issue in the app',
+					'Self-hosting setup: see Configuration for the VAPID variables'
+				],
+				links: [{ label: 'Web Push configuration', href: '/self-hosting/configuration' }]
 			}
 		]
 	},

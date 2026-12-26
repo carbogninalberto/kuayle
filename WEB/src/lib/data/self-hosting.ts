@@ -45,10 +45,11 @@ export const selfHosting: ContentRegistry = {
 			},
 			{
 				heading: 'Volumes and data persistence',
-				body: 'Named volumes persist PostgreSQL data, local uploads and Caddy state across container recreation. Persistence is not a backup: copy and test restores for each volume before relying on the deployment.',
+				body: 'Named volumes persist PostgreSQL data, local uploads, backup archives and Caddy state across container recreation. A volume alone is not a backup: schedule the built-in backups in Settings → Backups, copy them off the host and test a restore before relying on the deployment.',
 				list: [
 					'pgdata — PostgreSQL data directory',
 					'uploads — user-uploaded files and assets',
+					'backups — archives written by the built-in backup scheduler',
 					'caddy_data / caddy_config — TLS certificates and Caddy state'
 				]
 			}
@@ -98,7 +99,7 @@ export const selfHosting: ContentRegistry = {
 		slug: 'configuration',
 		title: 'Configuration — Self-Hosting Kuayle',
 		description:
-			'Configure Kuayle via environment variables: domain, database credentials, JWT secret, storage backend, GitHub App, and sysadmin settings.',
+			'Configure Kuayle via environment variables and the in-app Instance configuration page: domain, secrets, storage, backups, Web Push, GitHub App and sysadmin settings.',
 		heading: 'Configuration',
 		intro:
 			'Kuayle reads deployment settings from `selfhosting/.env`. Start from `.env.example`; the groups below cover the values that must be reviewed before a public deployment.',
@@ -143,6 +144,29 @@ export const selfHosting: ContentRegistry = {
 				]
 			},
 			{
+				heading: 'Instance configuration',
+				body: 'Sysadmins (the user IDs in SYSADMINS) see every variable the API reads in Settings → Instance configuration, grouped and searchable, with its effective value and its source: .env, the built-in default, or a change made on that page. Secrets such as passwords, keys and tokens show only whether they are set, and a URL that carries credentials is hidden.',
+				list: [
+					'Live overrides — WORKFLOW_PIPELINES_ENABLED, DISABLE_REGISTRATION and BACKUP_TIMEOUT (5 minutes to 72 hours) change without a restart. A value saved on the page wins over .env until you reset it; other API replicas pick it up within five seconds',
+					'Startup settings — ISSUE_DELETE_GRACE_PERIOD, PASSKEYS_ENABLED, PASSKEY_RP_DISPLAY_NAME, SSO_OIDC_DEFAULT_ROLE, S3_PUBLIC, S3_CDN_BASE_URL, SMTP_HOST, SMTP_PORT, SMTP_FROM and FORGE_WEBHOOK_BASE_URL are marked “Needs restart”',
+					'Dry run — Check changes validates type, range, choice, URL and whole-configuration rules and stores nothing',
+					'Apply and restart — the values are stored in the database and merged over .env each time the API starts; .env is never rewritten. The API has 90 seconds to report healthy, otherwise the previous values are restored automatically',
+					'Supervisor required — the API exits and a supervisor starts it again, such as the restart: unless-stopped policy of the reference Compose file. Set RESTART_SUPERVISED=true on the backend only where that is so (the reference Compose file does); otherwise the button stays off',
+					'Read-only on the page — secrets, tokens and keys, the database and Redis URLs, JWT_SECRET, SYSADMINS, ENVIRONMENT, private-network switches and allow or deny lists, internal service addresses, and every variable another service also reads (FRONTEND_URL, PUBLIC_DEMO_MODE and all DEV_MACHINE_*). Set those in selfhosting/.env and recreate the containers',
+					'Every change and reset is written to the backend’s audit log'
+				]
+			},
+			{
+				heading: 'Optional: backups',
+				body: 'Scheduled backups run inside the backend and are configured by sysadmins in Settings → Backups, so most deployments need no extra variables. Three operator settings apply to the backend service.',
+				list: [
+					'BACKUP_DIR — where archives are written (default: ./backups; /app/backups on the backups volume in Compose)',
+					'BACKUP_TIMEOUT — maximum duration of one run, upload included (default: 2h)',
+					'BACKUP_S3_ALLOW_PRIVATE_NETWORK=true — allow a private or loopback S3 endpoint such as MinIO on the same host (default: false)'
+				],
+				links: [{ label: 'Scheduled backups guide', href: '/self-hosting/backups' }]
+			},
+			{
 				heading: 'Optional: system updater',
 				body: 'The optional updater sidecar exposes the repository’s update script to authorized sysadmins through Settings → Version. It mounts the Docker socket and repository, so review that trust boundary before enabling it.',
 				list: [
@@ -150,6 +174,33 @@ export const selfHosting: ContentRegistry = {
 					'SYSTEM_UPDATER_TOKEN — strong random token for updater auth',
 					'The updater runs the same selfhosting/update.sh script'
 				]
+			},
+			{
+				heading: 'Optional: Web Push',
+				body: 'Sysadmins can generate a VAPID key pair and enable Web Push in Settings → Push notifications, with no environment changes. The app-managed key pair is stored encrypted with a key derived from JWT_SECRET, so keep JWT_SECRET with your recovery secrets: a restored database needs it to decrypt the pair. To manage the pair through the environment instead, set all three variables; they take precedence and make the in-app configuration read-only.',
+				list: [
+					'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY — from selfhosting/, run umask 077 and then docker compose run --rm --no-deps --entrypoint /app/server backend vapid-keys >> .env to append a generated pair to your existing .env',
+					'VAPID_SUBJECT — operator contact such as mailto:admin@example.com or an HTTPS URL',
+					'Keep the private key with your other deployment secrets and share the pair across backend instances',
+					'Recreate the backend after changing the variables; clearing all three returns to the in-app settings'
+				],
+				links: [{ label: 'Push notifications and the installable app', href: '/features/real-time-sync' }]
+			},
+			{
+				heading: 'Optional: voice transcription',
+				body: 'Members can dictate assistant messages and send Telegram voice notes. Speech is transcribed on your server by the internal voice container (faster-whisper int8 or Vosk, CPU only), which stays disabled until you start its Compose profile.',
+				list: [
+					'VOICE_INTERNAL_TOKEN — random value of at least 32 characters (openssl rand -hex 32)',
+					'VOICE_URL — internal address, default http://voice:8000',
+					'docker compose --profile voice up -d voice backend',
+					'The workspace owner then picks and downloads a model in Settings → Voice',
+					'The service is not published; it needs outbound HTTPS only to download models into the voice_models volume',
+					'update.sh does not rebuild optional profiles: run docker compose --profile voice up -d --build voice after updating'
+				]
+			},
+			{
+				heading: 'Interface languages',
+				body: 'Kuayle’s interface ships in 33 languages: 4 fully supported (English, Italian, Simplified Chinese, Traditional Chinese) and 29 community languages that are machine-assisted and not yet reviewed by native speakers. Each member picks one in Settings → Preferences → Language. The marketing site and emails are English only.'
 			}
 		]
 	},
@@ -158,10 +209,10 @@ export const selfHosting: ContentRegistry = {
 		slug: 'updating',
 		title: 'Updating Kuayle — Self-Hosting',
 		description:
-			'Update a self-hosted Kuayle instance with the repository script or optional updater sidecar, including image rebuilds and database migrations.',
+			'Update a self-hosted Kuayle instance with the repository script, the optional updater sidecar or the published-release updater with digest-pinned GHCR images and database migrations.',
 		heading: 'Updating Kuayle',
 		intro:
-			'The repository update script fetches the current branch, rebuilds the application images, stops the backend while pending migrations run, then starts only the new version. Back up PostgreSQL and upload storage and review the release notes before running it.',
+			'The repository update script fetches the current branch, rebuilds the application images, stops the backend while pending migrations run, then starts only the new version. Make sure a recent backup exists (Settings → Backups schedules one) and review the release notes before running it.',
 		sections: [
 			{
 				heading: 'Manual update via script',
@@ -191,6 +242,19 @@ export const selfHosting: ContentRegistry = {
 					'Failed migrations keep the backend stopped and preserve logs for inspection',
 					'PostgreSQL and Redis are not recreated by the script',
 					'Disabled optional profiles stay disabled'
+				]
+			},
+			{
+				heading: 'Published-release updater (opt-in)',
+				body: 'For a deployment pinned to published release images or a detached Git checkout, use the release updater instead of update.sh. It targets an explicit production Compose project, never pulls into, switches or resets your checkout, and preserves your Compose configuration, secret references, networks and custom policies. It is documented in selfhosting/RELEASE_UPDATER.md in the repository.',
+				list: [
+					'Setup — point UPDATE_SCRIPT at selfhosting/release-update.sh and set REPO_ROOT, RELEASE_COMPOSE_FILE and RELEASE_COMPOSE_PROJECT on the updater service, then rebuild the updater image so it includes Python. The existing SYSADMINS, SYSTEM_UPDATER_TOKEN and Settings → Version button apply unchanged',
+					'Digest-pinned images — it reads GitHub’s latest published stable release, pulls the kuayle-api and kuayle-web images from GHCR and records their immutable digests. With Dev Machines active it also pulls the gateway, manager and runtime images; one that cannot be pulled is built locally from the release source',
+					'Pre-downtime preparation — Compose validation and image pulls finish before anything stops, so the pull time is not downtime',
+					'Backup and migrate — it backs up configuration and .env, enables maintenance, stops the writers, dumps PostgreSQL in custom format, migrates with the new backend and starts the new containers. After the migrations the dump appears in Settings → Backups, in the same history as scheduled backups',
+					'Health checks — maintenance mode is removed only after the new application and control plane report healthy; repeating an already successful update verifies health and returns without restarting services',
+					'Cleanup — images of releases older than the previous one are removed; the installed and previous releases stay for rollback',
+					'Failure — before migrations the previous containers restart unchanged. After a migration has been attempted, maintenance stays on and the writers stay stopped, because older binaries must never run against a possibly newer schema; fix the cause and retry'
 				]
 			},
 			{
@@ -247,6 +311,105 @@ export const selfHosting: ContentRegistry = {
 				]
 			}
 		]
+	},
+
+	backups: {
+		slug: 'backups',
+		title: 'Scheduled Encrypted Backups — Self-Hosting Kuayle',
+		description:
+			'Schedule Kuayle backups from Settings → Backups: daily, weekly or cron, retention by count or days, optional S3 upload, passphrase encryption, run history, verification and restore.',
+		heading: 'Scheduled Backups',
+		intro:
+			'Instance sysadmins schedule backups from Settings → Backups. Each backup is one archive with a PostgreSQL dump and the uploaded files, written to a local backup directory and optionally copied to an S3-compatible bucket. The release updater’s pre-upgrade dump appears in the same history. Copy backups off the host and test a restore: this guide covers the procedure.',
+		sections: [
+			{
+				heading: 'Who can use it',
+				body: 'A backup contains every workspace, so the page and its API are limited to instance sysadmins: the user IDs listed in SYSADMINS. Workspace owners and admins who are not sysadmins see neither the page nor the data. Personal access tokens cannot reach these routes, and neither can a session signed in through a workspace’s SSO.'
+			},
+			{
+				heading: 'Configure the schedule',
+				body: 'Turn on Enabled to run scheduled backups. Back up now works whether or not the schedule is enabled.',
+				list: [
+					'Schedule — daily or weekly at HH:MM UTC, or a 5-field cron expression in UTC (minute hour day month weekday; *, numbers, a-b ranges, lists and */n or a-b/n steps; weekday 0–6 with Sunday as 0)',
+					'Retention — keep the last N successful backups, or the ones from the last N days (1–1000)',
+					'Encryption — optional client-side encryption with a passphrase of at least 12 characters. Without the passphrase a backup cannot be restored, so keep it outside the instance',
+					'Secrets — S3 keys and the passphrase are encrypted at rest with a key derived from JWT_SECRET and are write-only: the page only says whether one is stored. Leave a field blank to keep it, or use Clear to remove it'
+				]
+			},
+			{
+				heading: 'Optional S3 upload',
+				body: 'A copy of each archive and its checksum can go to an S3-compatible bucket: AWS S3 or any compatible service. Test connection writes and deletes a small object under the prefix. The endpoint dials public addresses only and does not follow redirects, unless you set BACKUP_S3_ALLOW_PRIVATE_NETWORK=true for a private or loopback endpoint such as MinIO on the same host.',
+				list: [
+					'Endpoint (empty for AWS), bucket, region, prefix, access key and secret key',
+					'Failed uploads are retried 4 times with exponential backoff; a failed upload keeps the local backup and the run shows “upload failed”',
+					'Archives up to 64 MiB use one PutObject; larger ones use a multipart upload that is aborted on failure so no parts are left behind',
+					'Each run records the endpoint and bucket its copy went to'
+				]
+			},
+			{
+				heading: 'Operator settings',
+				body: 'These variables belong to the backend service and are optional; the schedule itself lives in the app. BACKUP_TIMEOUT can also be changed without a restart in Settings → Instance configuration.',
+				list: [
+					'BACKUP_DIR — where archives are written (default: ./backups; /app/backups on the backups volume in Compose)',
+					'BACKUP_TIMEOUT — maximum duration of one run, upload included (default: 2h)',
+					'BACKUP_S3_ALLOW_PRIVATE_NETWORK — allow a private or loopback S3 endpoint (default: false)',
+					'The backend image includes pg_dump (PostgreSQL 17 client); the database password reaches it in PGPASSWORD, never on its command line'
+				]
+			},
+			{
+				heading: 'How a run works',
+				body: 'Runs are safe with several backend replicas and leave a complete record in the history. Errors, logs and history never contain secrets or the database password.',
+				list: [
+					'One at a time — a run takes a database lease, so only one replica backs up at once. Back up now returns 409 while another run is active, and a scheduled slot that finds the lease taken is skipped',
+					'Scheduling — every replica checks once a minute and the due slot is claimed with a compare-and-set, so it runs once',
+					'Archive — written to a .partial file, synced and renamed. Its SHA-256 is stored in the history and in a .sha256 sidecar usable with sha256sum -c; files are owner-only',
+					'Retention — after a successful run, backups outside the policy are deleted locally and from the bucket. It never deletes the newest successful backup, a backup still running or uploading, or the updater’s pre-upgrade dumps',
+					'Failure notifications — when a scheduled run or its upload fails, every sysadmin gets a backup_failed inbox notification. Manual runs report in the history only'
+				]
+			},
+			{
+				heading: 'Archive contents',
+				body: 'The archive is named with a UTC timestamp and run ID: .tar.gz, or .tar.gz.enc when encrypted. It is a gzip tar holding the database dump, the uploads and a manifest.',
+				list: [
+					'database.dump — pg_dump --format=custom --no-owner of the whole database',
+					'uploads/ — the uploaded files when STORAGE_TYPE=local; symbolic links are skipped',
+					'uploads-manifest.json — with STORAGE_TYPE=s3, the list of upload objects (key, size, etag). The objects stay in the upload bucket: back that bucket up with your provider’s tools',
+					'manifest.json — format version, creation time, app version, and the size and SHA-256 of the dump'
+				]
+			},
+			{
+				heading: 'Passphrase encryption',
+				body: 'An encrypted archive is encrypted as a stream with AES-256-GCM in 64 KiB chunks. The key is derived from the passphrase with scrypt and a random salt, and the header is authenticated, so a reordered, truncated or extended file fails to decrypt. Decrypt it with the backend image; the passphrase is read from KUAYLE_BACKUP_PASSPHRASE or standard input, never from the command line, and the command needs no database or configuration.',
+				list: ['server backup decrypt <in> <out>']
+			},
+			{
+				heading: 'Run history and verify',
+				body: 'The history lists every run with its kind (scheduled, manual or the updater’s pre_upgrade dump), result, size, SHA-256 and copies. Verify re-reads a backup (the local file, or the bucket copy when the local file is gone) and checks it end to end. It does not run pg_restore, so also list the dump’s contents as part of a restore.',
+				list: [
+					'The SHA-256 matches the recorded one',
+					'The archive decrypts and decompresses completely',
+					'manifest.json is present and database.dump starts with the pg_dump custom-format signature and matches the manifest’s size and SHA-256',
+					'The number of uploaded files matches',
+					'An encrypted backup is verified with the passphrase stored now, so changing the passphrase makes older backups fail to verify'
+				]
+			},
+			{
+				heading: 'Restore',
+				body: 'There is no one-click restore. Restore on the same Kuayle version that made the backup (app_version in manifest.json) with the same JWT_SECRET, so stored credentials stay readable. Run the commands from selfhosting/ and delete the restore directory afterwards: it contains the whole database.',
+				list: [
+					'Stop the writers: docker compose stop backend frontend (and machine-manager and machine-gateway when Dev Machines are enabled)',
+					'Copy the archive and its .sha256 out of the volume with docker compose cp, then check them with sha256sum -c',
+					'Decrypt an encrypted backup with server backup decrypt',
+					'Extract the archive and list the dump with pg_restore --list',
+					'Restore the database with pg_restore --clean --if-exists --no-owner',
+					'Copy uploads/ back into the uploads volume, or restore the upload bucket from your provider’s backup',
+					'Start the services again with docker compose up -d'
+				],
+				links: [{ label: 'Updating Kuayle', href: '/self-hosting/updating' }]
+			}
+		],
+		footnotes:
+			'Source: docs/backups.md in the repository documents every step, command and the archive format in full.'
 	},
 
 	'github-app': {
@@ -404,7 +567,7 @@ export const selfHosting: ContentRegistry = {
 				heading: 'Transfer is not a backup',
 				body: 'The archive moves one logical workspace. Disaster recovery and whole-instance migration still require PostgreSQL backups, object-storage or upload-volume backups, deployment configuration and secrets, and any required Docker volumes.',
 				list: [
-					'Back up PostgreSQL and uploads on a schedule',
+					'Schedule PostgreSQL and uploads backups in Settings → Backups',
 					'Store deployment secrets separately',
 					'Test restores, not only exports'
 				]
