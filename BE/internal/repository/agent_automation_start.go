@@ -106,7 +106,7 @@ func (r *AgentAutomationRepository) Replay(ctx context.Context, ws, id, actor uu
 	var rule domain.AgentAutomation
 	err = tx.GetContext(ctx, &rule, `SELECT a.* FROM agent_automations a JOIN agent_automation_runs r ON a.id=r.automation_id
  WHERE r.id=$1 AND r.workspace_id=$2 AND r.status='failed' AND r.actor_id=$3 AND a.enabled AND ($4 OR a.owner_id=$3)
- AND `+teamVisible(ctx, "a.team_id")+` AND `+issueVisible(ctx, "r.issue_id")+` FOR UPDATE OF a,r`, id, ws, actor, admin)
+ AND (a.team_id IS NULL OR `+teamVisible(ctx, "a.team_id")+`) AND `+issueVisible(ctx, "r.issue_id")+` FOR UPDATE OF a,r`, id, ws, actor, admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAutomationNotFound
 	}

@@ -1511,7 +1511,13 @@ results.
 ## Automations
 
 Workspace administrators manage rules in **Settings → Dev Machines → Automations**.
-A rule matches a team's issues by label, status, or both. Each issue matches a
+A rule matches a team's issues by label, status, or both. Choose **All teams**
+for a workspace rule, including teams created later. Workspace rules require a
+workspace label and can match a status category (for example **Unstarted** for
+Todo), rather than one team's status ID. Each match still checks the rule
+owner's current team access and delegates under the issue's own team. New teams
+still need repository defaults. Workflow choice, CI and human merge approval
+are unchanged. Each issue matches a
 rule once. Open blockers and an active task exclude an issue. The active limit
 (1–5) counts pending approvals, starts and unfinished tasks.
 
@@ -1535,6 +1541,11 @@ administrator can approve or dismiss a pending run. Approval runs the task as
 the approver. An unattended run acts as its owner and needs an enabled
 workspace policy allowing unattended starts. Revoking that permission before a
 retry sends the run back for approval.
+
+Migration 221 allows workspace-scoped automations. Its downgrade refuses while
+workspace rules or category filters exist, preserving their history rather than
+silently deleting rules or broadening their filters. Migrate those rules before
+downgrading. Existing team-scoped rules keep their previous behavior.
 
 ### Running the automation worker
 

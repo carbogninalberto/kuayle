@@ -3,12 +3,13 @@ import { api } from './client';
 
 export interface AgentAutomation {
 	id: string;
-	team_id: string;
+	team_id: string | null;
 	owner_id: string;
 	name: string;
 	enabled: boolean;
 	label_id?: string | null;
 	status_id?: string | null;
+	status_category?: string;
 	instructions: string;
 	unattended: boolean;
 	run_hour?: number | null;
@@ -44,10 +45,11 @@ export interface AgentAutomationRun {
 }
 
 export interface AgentAutomationInput {
-	team_id: string;
+	team_id?: string;
 	name: string;
 	label_id?: string;
 	status_id?: string;
+	status_category?: string;
 	instructions: string;
 	unattended: boolean;
 	run_hour?: number;

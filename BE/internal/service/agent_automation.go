@@ -30,18 +30,19 @@ func NewAgentAutomationService(repo *repository.AgentAutomationRepository, conve
 }
 
 type AutomationInput struct {
-	TeamID        uuid.UUID  `json:"team_id"`
-	Name          string     `json:"name"`
-	LabelID       *uuid.UUID `json:"label_id,omitempty"`
-	StatusID      *uuid.UUID `json:"status_id,omitempty"`
-	Instructions  string     `json:"instructions"`
-	Unattended    bool       `json:"unattended"`
-	RunHour       *int       `json:"run_hour,omitempty"`
-	WorkflowID    *uuid.UUID `json:"workflow_id,omitempty"`
-	VersionPolicy string     `json:"version_policy,omitempty"`
-	Cron          string     `json:"cron,omitempty"`
-	Timezone      string     `json:"timezone,omitempty"`
-	MaxActive     int        `json:"max_active"`
+	TeamID         *uuid.UUID            `json:"team_id"`
+	Name           string                `json:"name"`
+	LabelID        *uuid.UUID            `json:"label_id,omitempty"`
+	StatusID       *uuid.UUID            `json:"status_id,omitempty"`
+	StatusCategory domain.StatusCategory `json:"status_category,omitempty"`
+	Instructions   string                `json:"instructions"`
+	Unattended     bool                  `json:"unattended"`
+	RunHour        *int                  `json:"run_hour,omitempty"`
+	WorkflowID     *uuid.UUID            `json:"workflow_id,omitempty"`
+	VersionPolicy  string                `json:"version_policy,omitempty"`
+	Cron           string                `json:"cron,omitempty"`
+	Timezone       string                `json:"timezone,omitempty"`
+	MaxActive      int                   `json:"max_active"`
 }
 
 func (s *AgentAutomationService) List(ctx context.Context, ws uuid.UUID) ([]domain.AgentAutomation, error) {
@@ -58,11 +59,14 @@ func (s *AgentAutomationService) Create(ctx context.Context, ws, owner uuid.UUID
 		input.MaxActive = 1
 	}
 	if input.Name == "" || utf8.RuneCountInString(input.Name) > 100 || input.Instructions == "" || utf8.RuneCountInString(input.Instructions) > 4000 ||
-		strings.ContainsRune(input.Instructions, 0) || (input.LabelID == nil && input.StatusID == nil) ||
+		strings.ContainsRune(input.Instructions, 0) || (input.LabelID == nil && input.StatusID == nil && input.StatusCategory == "") ||
+		(input.TeamID == nil && input.LabelID == nil) ||
+		(input.StatusID != nil && (input.TeamID == nil || input.StatusCategory != "")) ||
+		(input.StatusCategory != "" && input.StatusCategory != domain.StatusCategoryBacklog && input.StatusCategory != domain.StatusCategoryUnstarted && input.StatusCategory != domain.StatusCategoryStarted) ||
 		(input.RunHour != nil && (*input.RunHour < 0 || *input.RunHour > 23)) || input.MaxActive < 1 || input.MaxActive > 5 {
 		return nil, ErrInvalidAutomation
 	}
-	automation := &domain.AgentAutomation{WorkspaceID: ws, TeamID: input.TeamID, OwnerID: owner, Name: input.Name, LabelID: input.LabelID, StatusID: input.StatusID,
+	automation := &domain.AgentAutomation{WorkspaceID: ws, TeamID: input.TeamID, OwnerID: owner, Name: input.Name, LabelID: input.LabelID, StatusID: input.StatusID, StatusCategory: input.StatusCategory,
 		Instructions: input.Instructions, Unattended: input.Unattended, RunHour: input.RunHour, MaxActive: input.MaxActive}
 	automation.WorkflowID = input.WorkflowID
 	if input.VersionPolicy != "" && (input.WorkflowID == nil || (input.VersionPolicy != "pin" && input.VersionPolicy != "latest")) {

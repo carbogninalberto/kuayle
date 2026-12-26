@@ -19,7 +19,7 @@ func NewAgentAutomationRepository(db *sqlx.DB) *AgentAutomationRepository {
 	return &AgentAutomationRepository{db: db}
 }
 
-const runViewColumns = `r.*, a.workflow_id, a.pinned_version, a.name AS automation_name, a.owner_id, a.instructions, a.team_id, i.identifier_text AS issue_identifier, i.title AS issue_title`
+const runViewColumns = `r.*, a.workflow_id, a.pinned_version, a.name AS automation_name, a.owner_id, a.instructions, i.team_id, i.identifier_text AS issue_identifier, i.title AS issue_title`
 
 // automationProfile returns the writer of a pipeline version.
 func automationProfile(raw []byte) (uuid.UUID, bool) {
@@ -46,7 +46,7 @@ func (r *AgentAutomationRepository) WorkflowKind(ctx context.Context, ws, workfl
 
 func (r *AgentAutomationRepository) List(ctx context.Context, ws uuid.UUID) ([]domain.AgentAutomation, error) {
 	automations := []domain.AgentAutomation{}
-	err := r.db.SelectContext(ctx, &automations, `SELECT * FROM agent_automations WHERE workspace_id=$1 AND `+teamVisible(ctx, "team_id")+` ORDER BY created_at, id`, ws)
+	err := r.db.SelectContext(ctx, &automations, `SELECT * FROM agent_automations WHERE workspace_id=$1 AND (team_id IS NULL OR `+teamVisible(ctx, "team_id")+`) ORDER BY created_at, id`, ws)
 	return automations, err
 }
 
@@ -81,11 +81,12 @@ func (r *AgentAutomationRepository) Create(ctx context.Context, a *domain.AgentA
 			a.PinnedVersion = &version.Version
 		}
 	}
-	err = tx.GetContext(ctx, a, `INSERT INTO agent_automations(workspace_id,team_id,owner_id,name,label_id,status_id,instructions,unattended,run_hour,max_active,workflow_id,pinned_version,cron,timezone,next_run_at)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE(NULLIF($14,''),'UTC'),$15 FROM teams t WHERE t.id=$2 AND t.workspace_id=$1 AND `+teamVisible(ctx, "t.id")+`
+	err = tx.GetContext(ctx, a, `INSERT INTO agent_automations(workspace_id,team_id,owner_id,name,label_id,status_id,instructions,unattended,run_hour,max_active,workflow_id,pinned_version,cron,timezone,next_run_at,status_category)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE(NULLIF($14,''),'UTC'),$15,$16
+ WHERE ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM teams t WHERE t.id=$2 AND t.workspace_id=$1 AND `+teamVisible(ctx, "t.id")+`))
  AND ($5::uuid IS NULL OR EXISTS(SELECT 1 FROM labels l WHERE l.id=$5 AND l.workspace_id=$1))
  AND ($6::uuid IS NULL OR EXISTS(SELECT 1 FROM team_statuses s WHERE s.id=$6 AND s.team_id=$2))
- RETURNING *`, a.WorkspaceID, a.TeamID, a.OwnerID, a.Name, a.LabelID, a.StatusID, a.Instructions, a.Unattended, a.RunHour, a.MaxActive, a.WorkflowID, a.PinnedVersion, a.Cron, a.Timezone, a.NextRunAt)
+ RETURNING *`, a.WorkspaceID, a.TeamID, a.OwnerID, a.Name, a.LabelID, a.StatusID, a.Instructions, a.Unattended, a.RunHour, a.MaxActive, a.WorkflowID, a.PinnedVersion, a.Cron, a.Timezone, a.NextRunAt, a.StatusCategory)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAutomationNotFound
 	}
@@ -97,7 +98,7 @@ func (r *AgentAutomationRepository) Create(ctx context.Context, a *domain.AgentA
 
 func (r *AgentAutomationRepository) SetEnabled(ctx context.Context, ws, id uuid.UUID, enabled bool) (*domain.AgentAutomation, error) {
 	automation := &domain.AgentAutomation{}
-	err := r.db.GetContext(ctx, automation, `UPDATE agent_automations SET enabled=$3,schedule_error=NULL,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND `+teamVisible(ctx, "team_id")+` RETURNING *`, id, ws, enabled)
+	err := r.db.GetContext(ctx, automation, `UPDATE agent_automations SET enabled=$3,schedule_error=NULL,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND (team_id IS NULL OR `+teamVisible(ctx, "team_id")+`) RETURNING *`, id, ws, enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAutomationNotFound
 	}
@@ -105,7 +106,7 @@ func (r *AgentAutomationRepository) SetEnabled(ctx context.Context, ws, id uuid.
 }
 
 func (r *AgentAutomationRepository) Delete(ctx context.Context, ws, id uuid.UUID) error {
-	result, err := r.db.ExecContext(ctx, `DELETE FROM agent_automations WHERE id=$1 AND workspace_id=$2 AND `+teamVisible(ctx, "team_id"), id, ws)
+	result, err := r.db.ExecContext(ctx, `DELETE FROM agent_automations WHERE id=$1 AND workspace_id=$2 AND (team_id IS NULL OR `+teamVisible(ctx, "team_id")+`)`, id, ws)
 	if err != nil {
 		return err
 	}
@@ -127,7 +128,7 @@ func (r *AgentAutomationRepository) Runs(ctx context.Context, ws uuid.UUID, rule
  LEFT JOIN workflows w ON w.id=COALESCE(v.workflow_id,a.workflow_id) AND w.workspace_id=r.workspace_id
  WHERE r.workspace_id=$1 AND ($3::uuid IS NULL OR a.id=$3)
  AND ($4::uuid IS NULL OR (r.created_at,r.id)<(SELECT b.created_at,b.id FROM agent_automation_runs b WHERE b.id=$4 AND b.workspace_id=$1 AND b.automation_id=$3))
- AND `+teamVisible(ctx, "i.team_id")+` AND `+teamVisible(ctx, "a.team_id")+`
+ AND `+teamVisible(ctx, "i.team_id")+` AND (a.team_id IS NULL OR `+teamVisible(ctx, "a.team_id")+`)
  ORDER BY r.created_at DESC,r.id DESC LIMIT $2`, ws, limit, rule, before, actor.UserID)
 	return runs, err
 }
@@ -183,10 +184,11 @@ func (r *AgentAutomationRepository) Claim(ctx context.Context, limit int) ([]dom
   CASE WHEN a.unattended AND p.allow_unattended_automations THEN a.owner_id END
  FROM agent_automations a
  JOIN dev_machine_workspace_policies p ON p.workspace_id=a.workspace_id
- JOIN issues i ON i.team_id=a.team_id AND i.workspace_id=a.workspace_id
+ JOIN issues i ON (a.team_id IS NULL OR i.team_id=a.team_id) AND i.workspace_id=a.workspace_id
  JOIN team_statuses s ON s.id=i.status_id
- WHERE a.id=$1 AND kuayle_team_access(a.team_id,a.owner_id,a.workspace_id)
+ WHERE a.id=$1 AND kuayle_team_access(i.team_id,a.owner_id,a.workspace_id)
  AND (a.status_id IS NULL OR i.status_id=a.status_id)
+ AND (a.status_category='' OR s.category=a.status_category)
  AND (a.status_id IS NOT NULL OR s.category NOT IN ('completed','cancelled'))
  AND (a.label_id IS NULL OR EXISTS(SELECT 1 FROM issue_labels l WHERE l.issue_id=i.id AND l.label_id=a.label_id))
  AND NOT EXISTS(SELECT 1 FROM agent_automation_runs r WHERE r.automation_id=a.id AND r.issue_id=i.id)
@@ -237,7 +239,7 @@ func (r *AgentAutomationRepository) Decide(ctx context.Context, ws, id, actor uu
 	var updated uuid.UUID
 	err := r.db.GetContext(ctx, &updated, `UPDATE agent_automation_runs r SET status=$4,approved=($4='starting'),actor_id=CASE WHEN $4='starting' THEN $3::uuid ELSE r.actor_id END,updated_at=now()
  FROM agent_automations a WHERE r.id=$1 AND r.workspace_id=$2 AND a.id=r.automation_id AND r.status='pending_approval' AND ($5 OR a.owner_id=$3)
- AND `+teamVisible(ctx, "a.team_id")+` AND `+issueVisible(ctx, "r.issue_id")+`
+ AND (a.team_id IS NULL OR `+teamVisible(ctx, "a.team_id")+`) AND `+issueVisible(ctx, "r.issue_id")+`
  RETURNING r.id`, id, ws, actor, status, admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAutomationNotFound
@@ -250,7 +252,7 @@ func (r *AgentAutomationRepository) Decide(ctx context.Context, ws, id, actor uu
 
 func (r *AgentAutomationRepository) Run(ctx context.Context, ws, id uuid.UUID) (*domain.AgentAutomationRunView, error) {
 	run := &domain.AgentAutomationRunView{}
-	err := r.db.GetContext(ctx, run, `SELECT `+runViewColumns+` FROM agent_automation_runs r JOIN agent_automations a ON a.id=r.automation_id JOIN issues i ON i.id=r.issue_id WHERE r.id=$1 AND r.workspace_id=$2 AND `+teamVisible(ctx, "a.team_id")+` AND `+teamVisible(ctx, "i.team_id"), id, ws)
+	err := r.db.GetContext(ctx, run, `SELECT `+runViewColumns+` FROM agent_automation_runs r JOIN agent_automations a ON a.id=r.automation_id JOIN issues i ON i.id=r.issue_id WHERE r.id=$1 AND r.workspace_id=$2 AND (a.team_id IS NULL OR `+teamVisible(ctx, "a.team_id")+`) AND `+teamVisible(ctx, "i.team_id"), id, ws)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAutomationNotFound
 	}

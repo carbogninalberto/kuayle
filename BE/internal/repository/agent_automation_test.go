@@ -51,7 +51,7 @@ func newAutomationFixture(t *testing.T) automationFixture {
 
 func (f automationFixture) rule(t *testing.T, mutate func(*domain.AgentAutomation)) *domain.AgentAutomation {
 	t.Helper()
-	a := &domain.AgentAutomation{WorkspaceID: f.workspace, TeamID: f.team, OwnerID: f.user, Name: "Agent label", LabelID: &f.label, Instructions: "Fix it", MaxActive: 1}
+	a := &domain.AgentAutomation{WorkspaceID: f.workspace, TeamID: &f.team, OwnerID: f.user, Name: "Agent label", LabelID: &f.label, Instructions: "Fix it", MaxActive: 1}
 	if mutate != nil {
 		mutate(a)
 	}
@@ -184,9 +184,9 @@ func TestOnlyTheOwnerOrAnAdminDecidesAndTheApproverActs(t *testing.T) {
 func TestAutomationRulesValidateTheirScope(t *testing.T) {
 	f := newAutomationFixture(t)
 	foreign := uuid.New()
-	err := f.repo.Create(f.ctx, &domain.AgentAutomation{WorkspaceID: f.workspace, TeamID: f.team, OwnerID: f.user, Name: "x", StatusID: &foreign, Instructions: "x", MaxActive: 1}, false)
+	err := f.repo.Create(f.ctx, &domain.AgentAutomation{WorkspaceID: f.workspace, TeamID: &f.team, OwnerID: f.user, Name: "x", StatusID: &foreign, Instructions: "x", MaxActive: 1}, false)
 	require.ErrorIs(t, err, ErrAutomationNotFound, "a status must belong to the rule's team")
-	err = f.repo.Create(f.ctx, &domain.AgentAutomation{WorkspaceID: uuid.New(), TeamID: f.team, OwnerID: f.user, Name: "x", LabelID: &f.label, Instructions: "x", MaxActive: 1}, false)
+	err = f.repo.Create(f.ctx, &domain.AgentAutomation{WorkspaceID: uuid.New(), TeamID: &f.team, OwnerID: f.user, Name: "x", LabelID: &f.label, Instructions: "x", MaxActive: 1}, false)
 	require.ErrorIs(t, err, ErrAutomationNotFound, "the team must belong to the workspace")
 }
 
@@ -314,7 +314,7 @@ func TestAutomationRejectsForeignUnpublishedAndAgentlessWorkflows(t *testing.T) 
 		insert(f.workspace, "Draft", ""),
 		insert(f.workspace, "Missing agent", `{"nodes":[{"id":"start","type":"start"}],"edges":[]}`),
 	} {
-		rule := domain.AgentAutomation{WorkspaceID: f.workspace, TeamID: f.team, OwnerID: f.user, StatusID: &f.todo, Name: "Test", Instructions: "Inspect the change", MaxActive: 1, WorkflowID: &id}
+		rule := domain.AgentAutomation{WorkspaceID: f.workspace, TeamID: &f.team, OwnerID: f.user, StatusID: &f.todo, Name: "Test", Instructions: "Inspect the change", MaxActive: 1, WorkflowID: &id}
 		require.ErrorIs(t, f.repo.Create(f.ctx, &rule, true), ErrAutomationNotFound)
 	}
 }

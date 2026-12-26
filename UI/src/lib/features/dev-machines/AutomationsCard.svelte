@@ -64,9 +64,9 @@
 	});
 	$effect(() => {
 		const team = teamId;
-		statusId = 'any';
+		statusId = team === 'all' ? 'unstarted' : 'any';
 		statuses = [];
-		if (team)
+		if (team && team !== 'all')
 			void listTeamStatuses(slug, team)
 				.then((list) => team === teamId && (statuses = list))
 				.catch(() => (statuses = []));
@@ -99,8 +99,13 @@
 
 	const valid = $derived(
 		(hour !== 'cron' || (cron.trim().split(/\s+/).length === 5 && zone.trim() !== '')) &&
-		name.trim() !== '' && teamId !== '' && instructions.trim() !== '' && (labelId !== 'any' || statusId !== 'any')
+		name.trim() !== '' && teamId !== '' && instructions.trim() !== '' && (labelId !== 'any' || statusId !== 'any') && (teamId !== 'all' || labelId !== 'any')
 	);
+	const categories = $derived([
+		{ value: 'backlog', label: m['common.category.backlog']() },
+		{ value: 'unstarted', label: m['common.category.unstarted']() },
+		{ value: 'started', label: m['common.category.started']() }
+	]);
 	const pending = $derived(runs.filter((run) => run.status === 'pending_approval'));
 	const recent = $derived(runs.filter((run) => run.status !== 'pending_approval').slice(0, 10));
 	const hours = Array.from({ length: 24 }, (_, value) => ({
@@ -118,10 +123,11 @@
 	const statusLabel = (status: AgentAutomationRun['status']) => statusLabels[status]();
 
 	function trigger(rule: AgentAutomation) {
-		const parts = [teams.find((team) => team.id === rule.team_id)?.name ?? ''];
+		const parts = [rule.team_id ? teams.find((team) => team.id === rule.team_id)?.name ?? '' : m['automations.all_teams']()];
 		const label = labels.find((item) => item.id === rule.label_id)?.name;
 		if (label) parts.push(m['automations.with_label']({ label }));
 		if (rule.status_id) parts.push(m['automations.with_status']());
+		if (rule.status_category) parts.push(m['automations.in_category']({ category: categories.find((item) => item.value === rule.status_category)?.label ?? rule.status_category }));
 		parts.push(
 			rule.cron ? `${rule.cron} · ${rule.timezone}` : rule.run_hour != null
 				? m['automations.at_hour']({ hour: String(rule.run_hour).padStart(2, '0') })
@@ -159,10 +165,11 @@
 		busy = true;
 		try {
 			const rule = await api.create(slug, {
-				team_id: teamId,
+				team_id: teamId === 'all' ? undefined : teamId,
 				name: name.trim(),
 				label_id: labelId === 'any' ? undefined : labelId,
-				status_id: statusId === 'any' ? undefined : statusId,
+				status_id: teamId === 'all' || statusId === 'any' ? undefined : statusId,
+				status_category: teamId === 'all' && statusId !== 'any' ? statusId : undefined,
 				instructions: instructions.trim(),
 				unattended,
 				run_hour: hour === 'any' || hour === 'cron' ? undefined : Number(hour),
@@ -244,6 +251,7 @@
 					aria-label={m['automations.team']()}
 					options={[
 						{ value: '', label: m['automations.choose_team']() },
+						{ value: 'all', label: m['automations.all_teams']() },
 						...teams.map((team) => ({ value: team.id, label: team.name }))
 					]}
 				/>
@@ -259,16 +267,17 @@
 				/>
 			</div>
 			<div class="space-y-1">
-				<Label>{m['automations.status']()}</Label><SelectField
+				<Label>{teamId === 'all' ? m['automations.status_category']() : m['automations.status']()}</Label><SelectField
 					bind:value={statusId}
-					aria-label={m['automations.status']()}
+					aria-label={teamId === 'all' ? m['automations.status_category']() : m['automations.status']()}
 					disabled={!teamId}
 					options={[
 						{ value: 'any', label: m['automations.any_status']() },
-						...statuses.map((status) => ({ value: status.id, label: status.name }))
+						...(teamId === 'all' ? categories : statuses.map((status) => ({ value: status.id, label: status.name })))
 					]}
 				/>
 			</div>
+			{#if teamId === 'all'}<p class="text-xs text-muted-foreground sm:col-span-2">{m['automations.workspace_help']()}</p>{/if}
 			<div class="space-y-1 sm:col-span-2">
 				<Label for="automation-instructions">{m['automations.instructions']()}</Label><Textarea
 					id="automation-instructions"
@@ -342,7 +351,7 @@
 					<div class="flex items-center justify-between gap-3">
 						<div class="min-w-0">
 							<p class="truncate text-sm font-medium">{rule.name}</p>
-							<p class="truncate text-xs text-[var(--color-text-tertiary)]">{trigger(rule)}</p>
+							<p class="break-words text-xs text-[var(--color-text-tertiary)]">{trigger(rule)}</p>
 							{#if rule.schedule_error}<p class="text-xs">{rule.schedule_error}</p>{/if}
 							{#if rule.workflow_id}
 								<p class="text-xs">{available.find(w => w.id === rule.workflow_id)?.name ?? rule.workflow_id} · {rule.pinned_version ? m['workflows.version']({ version: rule.pinned_version }) : m['automations.follow_latest']()}</p>
