@@ -5,11 +5,12 @@ FROM node:22.23.3-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627c
 FROM golang:1.27.5-bookworm AS crush-build
 # Release binaries embed an older Go standard library with known CVEs; build with patched Go.
 ARG CRUSH_VERSION=1.2.1
-# golang.org/x/net is raised past CVE-2026-78661 (GO-2026-6860), which the
-# release still carries, by building Crush from a local module that requires it.
+# Set a minimum before resolving Crush. A release refresh can require
+# a newer x/net, which Go must be free to select.
 ARG CRUSH_XNET_VERSION=v0.64.0
 RUN mkdir /src-crush && cd /src-crush && go mod init kuayle.local/crush-build \
-    && go get "github.com/charmbracelet/crush@v${CRUSH_VERSION}" "golang.org/x/net@${CRUSH_XNET_VERSION}" \
+    && go get "golang.org/x/net@${CRUSH_XNET_VERSION}" \
+    && go get "github.com/charmbracelet/crush@v${CRUSH_VERSION}" \
     && CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" github.com/charmbracelet/crush
 
 # Compose and Buildx, built from pinned release commits (see the script).
