@@ -1031,7 +1031,7 @@ export const features: ContentRegistry = {
 			},
 			{
 				heading: 'Agent providers',
-				body: 'The developer terminal includes eight pinned agent CLIs for direct interactive terminal use: Claude Code, Codex, OpenCode, Pi, Qwen Code, Crush, Kimi and Goose. Admins can also allow a custom CLI. Dashboard tasks start bounded autonomous runs. Built-in agents run as processes inside the machine and share its environment and workspace.',
+				body: 'The developer terminal includes eight pinned agent CLIs for direct interactive terminal use: Claude Code, Codex, OpenCode, Pi, Qwen Code, Crush, Kimi and Goose. Admins can also allow a custom CLI. Dashboard tasks start bounded autonomous runs. When the workspace allows sudo, built-in agents can run directly in a dedicated agent terminal. Other attempts, including custom providers, run in separate containers.',
 				list: [
 					'Claude Code, Codex, OpenCode, Pi, Qwen Code, Crush, Kimi, Goose and custom CLIs',
 					'Interactive built-in CLIs in the developer terminal',
