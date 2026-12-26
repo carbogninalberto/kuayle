@@ -23,6 +23,7 @@ const ROUTES = [
 	'/features/analytics-insights',
 	'/features/dev-machines',
 	'/features/developer-platform',
+	'/features/wiki',
 	'/self-hosting',
 	'/self-hosting/docker-compose',
 	'/self-hosting/requirements',
