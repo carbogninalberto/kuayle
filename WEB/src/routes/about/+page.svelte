@@ -68,7 +68,8 @@
 				'Available: a workspace assistant on your own OpenAI-compatible model',
 				'Available (opt-in): Dev Machines with agent tasks, automations, workflows and issue worktrees',
 				'Available: OIDC or SAML 2.0 single sign-on and SCIM 2.0 user and group provisioning',
-				'Not available: LDAP and importers from other tools'
+				'Available: a Jira importer, and GitLab, Gitea and Forgejo linking with the same status automation as GitHub',
+				'Not available: LDAP, and importers other than Jira'
 			]
 		}
 	]);

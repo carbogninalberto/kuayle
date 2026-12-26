@@ -35,7 +35,7 @@
 			{/each}
 		</div>
 		<p class="mt-5 text-sm text-muted-foreground">
-			Kuayle still lacks custom fields and importers from other trackers. See the
+			Kuayle still lacks custom fields, and its only importer reads Jira. See the
 			<a href="/roadmap" class="text-brand-300 underline-offset-4 hover:underline">roadmap</a>.
 		</p>
 	</div>
