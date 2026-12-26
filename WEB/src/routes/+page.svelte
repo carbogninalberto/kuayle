@@ -84,7 +84,7 @@
 		eyebrow="Control"
 		title="Private teams stay private"
 		body="Make a team private and its issues, projects, cycles, comments and attachments are visible only to its members, including real-time updates. Owners and admins always keep access. Run several workspaces on one instance, each with its own members and roles."
-		points={['Public and private teams; owner, admin, member and guest roles', 'Removing a member revokes access on the next request, tokens included', 'Trade-off: once a workspace uses private teams, saved views, public links, workspace export, webhooks and Dev Machines are turned off in it']}
+		points={['Public and private teams; owner, admin, member and guest roles, plus custom roles and per-team overrides', 'Removing a member revokes access on the next request, tokens included', 'Trade-off: once a workspace uses private teams, saved views, public links, workspace export, webhooks and Dev Machines are turned off in it']}
 		link={{ label: 'Teams and access control', href: '/features/teams-and-access-control' }}
 		reverse
 	>
