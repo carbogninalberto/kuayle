@@ -26,6 +26,7 @@ const ROUTES = [
 	'/self-hosting/requirements',
 	'/self-hosting/configuration',
 	'/self-hosting/updating',
+	'/self-hosting/backups',
 	'/self-hosting/storage',
 	'/self-hosting/github-app',
 	'/self-hosting/dev-machines',

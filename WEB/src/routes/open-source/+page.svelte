@@ -40,7 +40,7 @@
 				'No per-seat software fee',
 				'No paid feature switch',
 				'You pay for infrastructure and storage',
-				'You operate backups, monitoring and updates'
+				'You operate monitoring and updates, and keep backups off the host'
 			]
 		},
 		{
