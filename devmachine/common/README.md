@@ -12,9 +12,12 @@ built-in CLI and fails when a CLI's help no longer lists one. The machine image
 runs it while building, and its smoke test runs it again. `TestAgentCLIFlagContractMatchesTheAdapters` keeps its list equal to the
 adapters in `BE/internal/agent/providers.go`.
 
-`patch-npm-security.cjs` replaces pinned dependencies bundled by npm. Its versions
-stay within npm's existing dependency major versions. Run it after installing npm
-and the agent providers. Optional directory arguments locate and patch additional
+`patch-npm-security.cjs` replaces pinned dependencies bundled by npm. Run it after
+installing npm and the agent providers. npm 12.2.3 still expects tar 7's Node
+streams. The script adapts npm, pacote, node-gyp and libnpmdiff to tar 8's byte
+inputs and web streams, then packs and installs a local executable offline.
+Review those callers whenever npm changes. Remove the adapter when npm ships
+tar 8 support. Optional directory arguments locate and patch additional
 `http-cache-semantics` copies in other installation trees.
 
 Upstream `http-cache-semantics@4.3.0` still contains

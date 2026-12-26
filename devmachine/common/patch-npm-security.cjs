@@ -2,7 +2,7 @@
 'use strict';
 
 // npm bundles its dependencies, so upgrading npm alone does not refresh them.
-// Keep compatible major versions here and remove these overrides when npm ships fixes.
+// Remove these overrides when npm ships fixes. tar 8 needs the adapter below.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -11,7 +11,7 @@ const { execFileSync } = require('node:child_process');
 const patches = {
   'brace-expansion': '5.0.12',
   undici: '6.29.1',
-  tar: '7.5.22',
+  tar: '8.2.1',
   'ip-address': '10.5.0',
   'http-cache-semantics': '4.3.0',
 };
@@ -54,6 +54,78 @@ function findCachePackages(root) {
   return found;
 }
 
+// npm 12.2.3 expects tar 7's Node streams. Adapt its callers to tar 8's
+// web streams and byte inputs. Fail the build if a caller changes.
+function adaptTar(root) {
+  function edit(file, changes) {
+    const location = path.join(root, file);
+    let source = fs.readFileSync(location, 'utf8');
+    for (const [pattern, replacement] of changes) {
+      if (source.match(pattern)?.length !== 1) {
+        throw new Error('Review tar integration in ' + file);
+      }
+      source = source.replace(pattern, () => replacement);
+    }
+    fs.writeFileSync(location, source);
+  }
+
+  edit('node_modules/pacote/lib/dir.js', [
+    [/tar\.c\(options, files\)/g, "require('node:stream').Readable.fromWeb(tar.c(options, files))"],
+  ]);
+  edit('node_modules/pacote/lib/fetcher.js', [
+    [/const extractor = tar\.x[\s\S]*?tarball\.pipe\(extractor\)\s+return p\b/g,
+      `return tar.extract({ ...this.#tarxOptions({ cwd: dest }), input: tarball }).then(() => ({
+      resolved: this.resolved,
+      integrity: this.integrity && String(this.integrity),
+      from: this.from,
+    }))`],
+  ]);
+  edit('node_modules/node-gyp/lib/install.js', [
+    [/tar\.extract\(\{\s+strip: 1,/g, 'input => tar.extract({ input, strip: 1,'],
+  ]);
+  edit('lib/utils/tar.js', [
+    [/const stream = tar\.t\(\{/g, 'tar.listSync({ input: tarball,'],
+    [/stream\.end\(tarball\)/g, ''],
+  ]);
+  edit('lib/commands/stage/download.js', [
+    [/const stream = tar\.t\([\s\S]*?stream\.end\(tarballData\)/g,
+      `tar.listSync({ input: tarballData, onEntry(entry) {
+      if (entry.path === 'package/package.json') manifestJson = JSON.parse(entry.text())
+    } })`],
+  ]);
+  edit('node_modules/libnpmdiff/lib/tarball.js', [
+    [/tar\.c\(tarCreateOptions\(manifest\), files\)\.concat\(\)/g,
+      "require('node:stream/consumers').buffer(tar.c(tarCreateOptions(manifest), files))"],
+  ]);
+  edit('node_modules/libnpmdiff/lib/untar.js', [
+    [/tar\.list\(\{\s+filter: \(path, entry\) => \{/g,
+      'tar.listSync({ input: item, onEntry: entry => { const path = entry.path'],
+    [/entry\.concat\(\)/g, 'Buffer.from(entry.bytes())'],
+    [/\.on\('error',[\s\S]*?\.end\(item\)/g, ''],
+  ]);
+}
+
+// Exercise both directions without contacting the registry or running package scripts.
+function testNpmArchive(staging) {
+  const sample = path.join(staging, 'sample');
+  const consumer = path.join(staging, 'consumer');
+  fs.mkdirSync(sample);
+  fs.mkdirSync(consumer);
+  fs.writeFileSync(path.join(consumer, 'package.json'), '{}');
+  fs.writeFileSync(path.join(sample, 'package.json'), JSON.stringify({
+    name: 'archive-check', version: '1.0.0', bin: 'cli.js',
+  }));
+  fs.writeFileSync(path.join(sample, 'cli.js'), '#!/usr/bin/env node\nconsole.log("ready")\n');
+  const args = ['--offline', '--ignore-scripts', '--no-audit', '--no-fund'];
+  execFileSync('npm', ['pack', ...args], { cwd: sample });
+  const archive = path.join(sample, 'archive-check-1.0.0.tgz');
+  execFileSync('npm', ['install', ...args, archive], { cwd: consumer });
+  const bin = path.join(consumer, 'node_modules', '.bin', 'archive-check');
+  if (execFileSync(bin, { encoding: 'utf8' }).trim() !== 'ready') {
+    throw new Error('npm archive round trip failed');
+  }
+}
+
 function patchNpm() {
   const npmRoot = execFileSync('npm', ['root', '--global'], { encoding: 'utf8' }).trim();
   const target = path.join(npmRoot, 'npm', 'node_modules');
@@ -86,6 +158,8 @@ function patchNpm() {
       fs.writeFileSync(cacheSource, guardCacheSemantics(fs.readFileSync(cacheSource, 'utf8')));
       execFileSync(process.execPath, [path.join(__dirname, 'test-http-cache-semantics.cjs'), location], { stdio: 'inherit' });
     }
+    adaptTar(path.dirname(target));
+    testNpmArchive(staging);
     execFileSync('npm', ['--version'], { stdio: 'inherit' });
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
