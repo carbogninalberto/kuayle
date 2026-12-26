@@ -24,7 +24,7 @@ esac
 CLAUDE_CODE_VERSION=2.1.332
 OPENCODE_VERSION=2.4.1
 CODEX_VERSION=0.172.0
-PI_VERSION=1.6.0
+PI_VERSION=1.11.0
 QWEN_VERSION=0.28.4
 GOOSE_VERSION=1.61.0
 KIMI_VERSION=1.52.0
@@ -35,8 +35,6 @@ npm install --global --allow-scripts=@opencode/cli "@opencode/cli@${OPENCODE_VER
 npm install --global "@openai/codex@${CODEX_VERSION}"
 # Pi moved to the @earendil-works scope; only it has the fixes for CVE-2026-54325 to -54328.
 npm install --global "@earendil-works/pi-coding-agent@${PI_VERSION}"
-# Refresh Pi's bundled dependencies within their current major versions.
-(cd "$(npm root --global)/@earendil-works/pi-coding-agent" && npm install --no-save --no-audit --no-fund --ignore-scripts "cross-spawn@7.1.2" "minimatch@11.0.27")
 npm install --global --allow-scripts=@qwen-code/qwen-code "@qwen-code/qwen-code@${QWEN_VERSION}"
 # qwen-code 0.26.1 bundles sharp 0.35.4 (GHSA-wq5f-xc86-pv6w); 0.35.5 is the patch release.
 (cd "$(npm root --global)/@qwen-code/qwen-code" && npm install --no-save --no-audit --no-fund --ignore-scripts "sharp@0.35.5")

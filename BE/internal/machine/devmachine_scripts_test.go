@@ -211,7 +211,6 @@ func TestAgentCLIInstallerRejectsDigestMismatchBeforeExtraction(t *testing.T) {
 	require.NoError(t, os.MkdirAll(fakeBin, 0o700))
 	npmRoot := filepath.Join(tempDir, "npm-root")
 	require.NoError(t, os.MkdirAll(filepath.Join(npmRoot, "@qwen-code", "qwen-code"), 0o700))
-	require.NoError(t, os.MkdirAll(filepath.Join(npmRoot, "@earendil-works", "pi-coding-agent"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(fakeBin, "npm"), []byte("#!/bin/sh\nif [ \"$1\" = root ]; then echo '"+npmRoot+"'; fi\nexit 0\n"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(fakeBin, "curl"), []byte(`#!/bin/sh
 set -eu
