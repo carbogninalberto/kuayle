@@ -7,7 +7,7 @@
 # release commits the official image ships, with golang.org/x/net raised to a
 # version without the HIGH advisories the upstream binaries still carry (same
 # approach as the Caddy builds). Build flags follow the upstream release builds.
-FROM golang:1.26.11-alpine AS runtime-builder
+FROM golang:1.26.12-alpine AS runtime-builder
 RUN apk add --no-cache git gcc musl-dev libseccomp-dev libseccomp-static linux-headers pkgconf
 ARG RUNC_VERSION=1.5.3
 ARG RUNC_COMMIT=46365c62967c76a765a5e347f48f0c7b3b571fe9
@@ -15,7 +15,7 @@ ARG CONTAINERD_VERSION=2.4.2
 ARG CONTAINERD_COMMIT=b7a25261e029d68978bbf290df0a62fc819b3c51
 ARG ROOTLESSKIT_VERSION=3.3.0
 ARG ROOTLESSKIT_COMMIT=888c3189e9cdf34dcdb19011e1c7c34eb94b5393
-ARG XNET_VERSION=v0.62.0
+ARG XNET_VERSION=v0.64.0
 WORKDIR /src
 RUN git init -q runc && cd runc \
     && git fetch -q --depth 1 https://github.com/opencontainers/runc "$RUNC_COMMIT" && git checkout -q FETCH_HEAD \
@@ -35,7 +35,7 @@ RUN git init -q rootlesskit && cd rootlesskit \
     && CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=vendor -o /out/rootlesskit ./cmd/rootlesskit \
     && /out/rootlesskit --version | grep -qx "rootlesskit version $ROOTLESSKIT_VERSION"
 
-FROM docker:29.10.0-dind-rootless@sha256:5a703ad0d72cd5e4fb4beca8024d6eddef6d22a46ed1d9812bf3d24ff43ccbce
+FROM docker:29.10.2-dind-rootless@sha256:e56c5ebc87cf108b571f65b11955793eeeda593c7ef40565e368a222c28f9ad9
 
 USER 0:0
 COPY docker/kuayle-docker-start docker/kuayle-docker-healthcheck /usr/local/bin/
