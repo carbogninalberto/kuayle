@@ -1,19 +1,19 @@
-FROM golang:1.26.11-alpine AS go-stage
+FROM golang:1.26.12-alpine AS go-stage
 
 FROM node:22.23.3-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c AS node-stage
 
-FROM golang:1.27.4-bookworm AS crush-build
+FROM golang:1.27.5-bookworm AS crush-build
 # Release binaries embed an older Go standard library with known CVEs; build with patched Go.
 ARG CRUSH_VERSION=0.102.0
 # golang.org/x/net is raised past CVE-2026-78661 (GO-2026-6860), which the
 # release still carries, by building Crush from a local module that requires it.
-ARG CRUSH_XNET_VERSION=v0.62.0
+ARG CRUSH_XNET_VERSION=v0.64.0
 RUN mkdir /src-crush && cd /src-crush && go mod init kuayle.local/crush-build \
-    && go get "github.com/charmbracelet/crush@v${CRUSH_VERSION}" "golang.org/x/net@${CRUSH_XNET_VERSION}" \
+    && go get "github.com/charmbracelet/crush@v${CRUSH_VERSION}" "golang.org/x/net@${CRUSH_XNET_VERSION}" github.com/klauspost/compress@v1.20.2 \
     && CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" github.com/charmbracelet/crush
 
 # Compose and Buildx, built from pinned release commits (see the script).
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS docker-plugins
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS docker-plugins
 ARG TARGETARCH
 RUN apk add --no-cache git
 COPY common/build-docker-plugins.sh /usr/local/bin/build-docker-plugins.sh
@@ -26,7 +26,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG TTYD_VERSION=1.7.7
 ARG TTYD_AMD64_SHA256=8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55
 ARG TTYD_ARM64_SHA256=b38acadd89d1d396a0f5649aa52c539edbad07f4bc7348b27b4f4b7219dd4165
-ARG NPM_VERSION=12.2.0
+ARG NPM_VERSION=12.2.3
 # Playwright and the Chromium build it pins, for agents' browser QA and
 # screenshots (kuayle-screenshot). Keep it at the version WEB/package-lock.json
 # locks, so the image renders like the repository's own browser tests.
