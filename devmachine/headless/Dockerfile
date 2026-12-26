@@ -9,7 +9,7 @@ ARG CRUSH_VERSION=0.102.0
 # release still carries, by building Crush from a local module that requires it.
 ARG CRUSH_XNET_VERSION=v0.64.0
 RUN mkdir /src-crush && cd /src-crush && go mod init kuayle.local/crush-build \
-    && go get "github.com/charmbracelet/crush@v${CRUSH_VERSION}" "golang.org/x/net@${CRUSH_XNET_VERSION}" github.com/klauspost/compress@v1.20.2 \
+    && go get "github.com/charmbracelet/crush@v${CRUSH_VERSION}" "golang.org/x/net@${CRUSH_XNET_VERSION}" \
     && CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" github.com/charmbracelet/crush
 
 # Compose and Buildx, built from pinned release commits (see the script).
