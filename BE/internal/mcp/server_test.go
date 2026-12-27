@@ -119,14 +119,14 @@ func TestInitializeAndToolList(t *testing.T) {
 	for _, name := range []string{"list_workspaces", "list_teams", "list_projects", "list_cycles", "list_labels", "list_statuses", "list_members", "list_issues", "get_issue", "list_comments", "search_wiki_pages", "get_wiki_page"} {
 		require.True(t, readOnly[name], "%s must be listed as read-only", name)
 	}
-	for _, name := range []string{"create_issue", "update_issue", "add_comment", "create_wiki_page", "update_wiki_page"} {
+	for _, name := range []string{"create_issue", "update_issue", "add_comment", "create_project", "create_wiki_page", "update_wiki_page"} {
 		write, listed := readOnly[name]
 		require.True(t, listed && !write, "%s must be listed as a write tool", name)
 	}
 
 	// Updates replace what was there (assignees, labels, a whole wiki page), so
 	// clients must be able to ask before running them; creating only adds.
-	for name, replaces := range map[string]bool{"update_issue": true, "update_wiki_page": true, "create_issue": false, "add_comment": false, "create_wiki_page": false, "get_issue": false} {
+	for name, replaces := range map[string]bool{"update_issue": true, "update_wiki_page": true, "create_issue": false, "add_comment": false, "create_project": false, "create_wiki_page": false, "get_issue": false} {
 		require.Equal(t, replaces, destructive[name], "destructiveHint of %s", name)
 	}
 
@@ -170,6 +170,12 @@ func TestToolCallsBecomeAPIRequestsAsTheCaller(t *testing.T) {
 	call(t, api, "/mcp?workspace=acme", "update_wiki_page", `{"scope":"project","scope_id":"p1","page_id":"w1","version":3,"content":"# Hi"}`)
 	require.Equal(t, "/api/workspaces/acme/projects/p1/wiki/w1", api.requests[0].URL.Path)
 	require.JSONEq(t, `{"version":3,"content":"# Hi"}`, api.bodies[0])
+
+	api = &fakeAPI{}
+	call(t, api, "/mcp?workspace=acme", "create_project", `{"name":"Gate","team_id":"t1"}`)
+	require.Equal(t, http.MethodPost, api.requests[0].Method)
+	require.Equal(t, "/api/workspaces/acme/projects", api.requests[0].URL.Path)
+	require.JSONEq(t, `{"name":"Gate","team_id":"t1"}`, api.bodies[0])
 }
 
 // KUA-195: status takes a team status name, such as "In Progress", or its

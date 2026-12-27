@@ -155,6 +155,19 @@ var tools = []tool{
 			{Name: "parent_id", Type: "string", Desc: "ID of the comment this one replies to."}},
 	},
 	{
+		Name:        "create_project",
+		Description: "Create a project in the workspace. Not idempotent: calling it again creates another project.",
+		Method:      http.MethodPost, Path: "/projects",
+		Props: []prop{
+			{Name: "name", Type: "string", Desc: "Project name, up to 200 characters.", Required: true},
+			{Name: "description", Type: "string", Desc: "Plain text or HTML."},
+			{Name: "team_id", Type: "string", Desc: "Team ID (list_teams)."},
+			{Name: "lead_id", Type: "string", Desc: "User ID of the project lead (list_members)."},
+			{Name: "color", Type: "string", Desc: "Hex color, for example #22c55e."},
+			{Name: "icon", Type: "string", Desc: "Icon name as in list_projects, for example House."},
+		},
+	},
+	{
 		Name:        "search_wiki_pages",
 		Description: "List the pages of a team or project wiki, without their content. With search, only pages whose title or content contains that text.",
 		Method:      http.MethodGet, Path: "/{scope}s/{scope_id}/wiki",

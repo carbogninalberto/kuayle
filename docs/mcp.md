@@ -2,13 +2,13 @@
 
 Every Kuayle instance serves a [Model Context Protocol](https://modelcontextprotocol.io)
 server at `/mcp`, so external agents (Claude Code, Claude Desktop, Cursor, Codex and
-other MCP clients) can read and update issues and wiki pages.
+other MCP clients) can read and update issues and wiki pages, and create projects.
 
 ## Connect
 
 1. Create a personal access token under **Settings → API Tokens**. Give it only the
    scopes the agent needs: the read scopes for a read-only agent, plus `issue:create`,
-   `issue:update` and `wiki:write` to let it write.
+   `issue:update`, `project:manage` or `wiki:write` for the corresponding write tools.
 2. Open **Settings → MCP server** and copy the snippet for your client. For Claude Code:
 
    ```sh
@@ -31,6 +31,7 @@ token from the `KUAYLE_TOKEN` environment variable.
 | `list_workspaces` | `workspaces:read` | Workspaces the token can reach |
 | `list_teams`, `list_statuses` | `teams:read` | Teams and a team's statuses |
 | `list_projects` | `projects:read` | Projects |
+| `create_project` | `project:manage` | New project, optionally assigned to a team |
 | `list_cycles` | `cycles:read` | A team's cycles |
 | `list_labels` | `labels:read` | Labels |
 | `list_members` | `members:read` | Workspace members |
@@ -44,8 +45,8 @@ token from the `KUAYLE_TOKEN` environment variable.
 Resources: `kuayle://issue/{identifier}` (for example `kuayle://issue/KUA-12`) and
 `kuayle://wiki/{team|project}/{scope_id}/{page_id}`.
 
-`create_issue`, `add_comment` and `create_wiki_page` are not idempotent: a client
-that retries one creates a second issue, comment or page. `update_wiki_page` needs
+`create_issue`, `add_comment`, `create_project` and `create_wiki_page` are not
+idempotent: a client that retries one creates another record. `update_wiki_page` needs
 the version read with `get_wiki_page` and is rejected if the page changed since.
 
 ## Authorization
