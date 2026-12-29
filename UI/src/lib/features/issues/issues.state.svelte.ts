@@ -13,6 +13,7 @@ export type { GroupByField } from '$lib/features/preferences/preferences.state.s
 
 class IssuesState {
 	issues = $state<Issue[]>([]);
+	byId = $derived(new Map(this.issues.map((issue) => [issue.id, issue])));
 	totalCount = $state(0);
 	loading = $state(false);
 	loadError = $state(false);

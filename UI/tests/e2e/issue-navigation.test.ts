@@ -8,7 +8,7 @@ const teamPath = `/test/teams/${teamId}`;
 const createdAt = '2026-01-01T00:00:00Z';
 const iOSUserAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Version/18.6 Mobile/15E148 Safari/604.1';
 
-async function mockWorkspace(page: Page, options: { longDescription?: boolean; signedOut?: boolean; expiredLink?: boolean } = {}) {
+async function mockWorkspace(page: Page, options: { dependencies?: boolean; longDescription?: boolean; signedOut?: boolean; expiredLink?: boolean } = {}) {
 	await page.routeWebSocket('**/ws', () => {});
 	const unhandledPaths: string[] = [];
 	const pageErrors: string[] = [];
@@ -69,6 +69,18 @@ async function mockWorkspace(page: Page, options: { longDescription?: boolean; s
 		created_at: createdAt,
 		updated_at: createdAt
 	}));
+	if (options.dependencies) {
+		const [done, open, target] = issues;
+		done.status_info.category = 'completed';
+		const snapshot = { ...target };
+		Object.assign(target, {
+			relation_counts: { blocked_by: 2 },
+			relation_summary: { blocked_by: [{ ...done }, { ...open }] }
+		});
+		for (const issue of [done, open]) {
+			Object.assign(issue, { relation_counts: { blocking: 1 }, relation_summary: { blocking: [snapshot] } });
+		}
+	}
 	const templates = [
 		{ id: 'engineering-template', team_id: teamId, title: 'Engineering template', label_ids: [] },
 		{ id: 'design-template', team_id: secondTeamId, title: 'Design template', label_ids: [] },
@@ -248,6 +260,19 @@ async function expectLayout(page: Page, layout: 'List' | 'Board') {
 	await expect(page.getByRole('radio', { name: `${layout} view`, exact: true })).toBeChecked();
 	await expect(page.getByText('Navigation issue 1', { exact: true })).toBeVisible();
 }
+
+test('dependency badges and their tooltip include only active links', async ({ page }) => {
+	const assertHealthy = await mockWorkspace(page, { dependencies: true });
+	await page.goto(teamPath);
+	await expectLayout(page, 'List');
+	await expect(page.getByTitle(/^Blocking /)).toHaveCount(1);
+	const badge = page.getByTitle('Blocked by 1 issue', { exact: true });
+	await badge.hover();
+	const tooltip = page.locator('[data-slot="hover-card-content"]');
+	await expect(tooltip).toContainText('Navigation issue 2');
+	await expect(tooltip).not.toContainText('Navigation issue 1');
+	assertHealthy();
+});
 
 test('returns directly to the team board after navigating through multiple issues', async ({ page }) => {
 	const assertHealthy = await mockWorkspace(page);
