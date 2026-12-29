@@ -127,6 +127,7 @@ var registry = []Variable{
 	{Name: "PASSKEY_RP_ID", Group: GroupSignIn, Description: "Passkey relying party ID; defaults to the host of FRONTEND_URL."},
 	{Name: "PASSKEY_RP_ORIGINS", Group: GroupSignIn, Description: "Comma-separated origins allowed in passkey ceremonies; defaults to FRONTEND_URL."},
 	{Name: "PASSKEY_RP_DISPLAY_NAME", Group: GroupSignIn, Description: "Name authenticators show for this instance.", Restart: &RestartRule{Kind: KindString, Format: FormatText, MaxLen: 64}},
+	{Name: "SSO_OIDC_SCOPE", Group: GroupSignIn, Description: "Operator OIDC sign-in scope. Use workspace for one workspace or instance for existing accounts."},
 	{Name: "SSO_OIDC_WORKSPACE_SLUG", Group: GroupSignIn, Description: "Workspace whose OIDC sign-in this instance configures; its settings page becomes read-only."},
 	{Name: "SSO_OIDC_ISSUER", Group: GroupSignIn, Description: "Issuer URL of the instance-level OIDC provider."},
 	{Name: "SSO_OIDC_CLIENT_ID", Group: GroupSignIn, Description: "Client ID of the instance-level OIDC application."},

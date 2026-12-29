@@ -4431,6 +4431,8 @@
 	"settings.sso.failed_save": "Could not save the SSO configuration",
 	"settings.sso.failed_delete": "Could not remove the SSO configuration",
 	"settings.sso.failed_copy": "Could not copy the redirect URI",
+	"login.sso.account": "인스턴스 SSO로 로그인",
+	"login.sso.account_link": "인스턴스 SSO를 연결하려면 비밀번호 또는 패스키로 로그인하세요.",
 	"login.sso.button": "Sign in with SSO",
 	"login.sso.slug_label": "Workspace",
 	"login.sso.slug_placeholder": "workspace-slug",

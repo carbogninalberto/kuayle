@@ -4431,6 +4431,8 @@
 	"settings.sso.failed_save": "Could not save the SSO configuration",
 	"settings.sso.failed_delete": "Could not remove the SSO configuration",
 	"settings.sso.failed_copy": "Could not copy the redirect URI",
+	"login.sso.account": "इंस्टेंस SSO से साइन इन करें",
+	"login.sso.account_link": "इंस्टेंस SSO लिंक करने के लिए अपने पासवर्ड या पासकी से साइन इन करें।",
 	"login.sso.button": "Sign in with SSO",
 	"login.sso.slug_label": "Workspace",
 	"login.sso.slug_placeholder": "workspace-slug",

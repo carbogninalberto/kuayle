@@ -148,6 +148,8 @@ func registerRoutes(e *echo.Echo, h *appHandlers, m *appMiddleware) {
 	// state are the credentials. The per-workspace paths keep workspace A's
 	// state and ID token from ever authenticating into workspace B.
 	if h.sso != nil {
+		public(auth, http.MethodGet, "/instance-sso/start", h.sso.Start)
+		public(auth, http.MethodGet, "/instance-sso/callback", h.sso.Callback)
 		public(auth, http.MethodGet, "/sso/:slug", h.sso.Public)
 		public(auth, http.MethodGet, "/sso/:slug/start", h.sso.Start)
 		public(auth, http.MethodGet, "/sso/:slug/callback", h.sso.Callback)
@@ -216,6 +218,7 @@ func registerRoutes(e *echo.Echo, h *appHandlers, m *appMiddleware) {
 	sessionOnly(api, http.MethodPost, "/auth/passkey/register/complete", h.passkey.FinishRegistration, mw.RejectSSOScopedSession(), m.authRateLimit)
 	// Linking a subject to the signed-in account needs that account's own
 	// session; it is not a public sign-in and not available to a token.
+	sessionOnly(api, http.MethodPost, "/auth/instance-sso/link", h.sso.StartLink, mw.RejectSSOScopedSession(), m.authRateLimit)
 	sessionOnly(api, http.MethodPost, "/auth/sso/:slug/link", h.sso.StartLink, mw.RejectSSOScopedSession(), m.authRateLimit)
 	sessionOnly(api, http.MethodGet, "/auth/passkey/credentials", h.passkey.List)
 	sessionOnly(api, http.MethodPatch, "/auth/passkey/credentials/:id", h.passkey.Rename)

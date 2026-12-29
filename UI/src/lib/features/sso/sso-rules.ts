@@ -9,9 +9,10 @@ export function normalizeWorkspaceSlug(raw: string): string {
 		.toLowerCase();
 }
 
-export function ssoStartUrl(slug: string, redirectAfter?: string): string {
-	const normalized = normalizeWorkspaceSlug(slug);
-	const base = `/api/auth/sso/${encodeURIComponent(normalized)}/start`;
+export function ssoStartUrl(slug: string | null, redirectAfter?: string): string {
+	const base = slug === null
+		? '/api/auth/instance-sso/start'
+		: `/api/auth/sso/${encodeURIComponent(normalizeWorkspaceSlug(slug))}/start`;
 	const target = redirectAfter?.trim();
 	if (!target || !target.startsWith('/') || target.startsWith('//')) return base;
 	return `${base}?redirect_after=${encodeURIComponent(target)}`;

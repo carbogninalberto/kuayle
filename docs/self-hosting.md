@@ -382,7 +382,10 @@ OIDC is free and ungated. The [single sign-on guide](sso.md#saml-20) also covers
   returns it and it is never logged.
 - The issuer must use HTTPS. `OIDC_ALLOW_PRIVATE_NETWORK=true` allows a private
   or plain-http issuer, such as the Keycloak development profile.
-- `SSO_OIDC_WORKSPACE_SLUG`, `SSO_OIDC_ISSUER` and `SSO_OIDC_CLIENT_ID` (plus
+- For [instance-wide account sign-in](sso.md#instance-wide-account-sign-in), set
+  `SSO_OIDC_SCOPE=instance`, configure the issuer and client, and omit the
+  workspace slug. Existing memberships and workspace SSO policies still apply.
+- With the default workspace scope, `SSO_OIDC_WORKSPACE_SLUG`, `SSO_OIDC_ISSUER` and `SSO_OIDC_CLIENT_ID` (plus
   the optional `SSO_OIDC_CLIENT_SECRET`, `SSO_OIDC_ALLOWED_DOMAINS`,
   `SSO_OIDC_DEFAULT_ROLE` and `SSO_OIDC_REQUIRE_SSO`) pin one workspace's
   configuration to the instance; its settings page becomes read-only.
@@ -390,7 +393,7 @@ OIDC is free and ungated. The [single sign-on guide](sso.md#saml-20) also covers
   must come from that workspace's SSO. Owners keep password sign-in as the
   break-glass path, so an identity-provider outage cannot lock them out. A
   member without a linked identity can still sign in with a password and link.
-- An SSO-minted session is scoped to its workspace: other workspaces and
+- A workspace SSO session is scoped to its workspace: other workspaces and
   account-level actions (passkeys, profile, workspace creation, invites, tokens
   for other workspaces) answer `403 SSO_SESSION_SCOPED`.
 - Existing accounts link an IdP identity from an authenticated session.

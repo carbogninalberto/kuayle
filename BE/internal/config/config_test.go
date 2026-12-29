@@ -735,3 +735,23 @@ func TestWorkflowPipelinesDefaultToOn(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, cfg.WorkflowPipelines)
 }
+
+func TestInstanceOIDCScope(t *testing.T) {
+	setProductionLoadEnv(t)
+	t.Setenv("SSO_OIDC_SCOPE", "instance")
+	t.Setenv("SSO_OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("SSO_OIDC_CLIENT_ID", "kuayle")
+	_, err := Load()
+	require.NoError(t, err)
+	for _, key := range []string{"SSO_OIDC_WORKSPACE_SLUG", "SSO_OIDC_REQUIRE_SSO", "SSO_OIDC_SCOPE", "SSO_OIDC_CLIENT_ID"} {
+		t.Run(key, func(t *testing.T) {
+			value := "true"
+			if key == "SSO_OIDC_CLIENT_ID" {
+				value = ""
+			}
+			t.Setenv(key, value)
+			_, err := Load()
+			require.ErrorContains(t, err, key)
+		})
+	}
+}

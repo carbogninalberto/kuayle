@@ -171,6 +171,9 @@ func ssoBindCookieName(state string) string {
 }
 
 func ssoBindCookiePath(slug string) string {
+	if slug == "" {
+		return "/api/auth/instance-sso/callback"
+	}
 	return "/api/auth/sso/" + url.PathEscape(slug) + "/callback"
 }
 
@@ -228,6 +231,9 @@ func (h *SSOHandler) Callback(c *echo.Context) error {
 		code := ssoErrorCode(err)
 		fields := log.Fields{"event": "sso.callback_failed", "workspace_slug": slug, "reason": code, "ip": c.RealIP()}
 		log.WithFields(fields).Warn("SSO callback refused")
+		if slug == "" && errors.Is(err, service.ErrSSOLinkRequired) && redirectAfter != "" {
+			return c.Redirect(http.StatusFound, "/login?sso_error=link_required&scope=instance&next="+url.QueryEscape(redirectAfter))
+		}
 		return h.redirectLogin(c, code)
 	}
 
@@ -249,6 +255,8 @@ func (h *SSOHandler) redirectLogin(c *echo.Context, code string) error {
 	target := "/login?sso_error=" + url.QueryEscape(code)
 	if slug := c.Param("slug"); slug != "" {
 		target += "&workspace=" + url.QueryEscape(slug)
+	} else {
+		target += "&scope=instance"
 	}
 	return c.Redirect(http.StatusFound, target)
 }

@@ -4431,6 +4431,8 @@
 	"settings.sso.failed_save": "Could not save the SSO configuration",
 	"settings.sso.failed_delete": "Could not remove the SSO configuration",
 	"settings.sso.failed_copy": "Could not copy the redirect URI",
+	"login.sso.account": "Aanmelden met SSO van de instantie",
+	"login.sso.account_link": "Meld je aan met je wachtwoord of toegangssleutel om SSO van de instantie te koppelen.",
 	"login.sso.button": "Sign in with SSO",
 	"login.sso.slug_label": "Workspace",
 	"login.sso.slug_placeholder": "workspace-slug",

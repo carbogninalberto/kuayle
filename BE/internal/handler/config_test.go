@@ -16,15 +16,17 @@ func TestPublicConfigReportsSSOAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		enabled bool
+		account bool
 		err     error
 		want    bool
 	}{
 		{name: "enabled", enabled: true, want: true},
 		{name: "disabled"},
+		{name: "account only", account: true},
 		{name: "unavailable", err: errors.New("lookup failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := NewConfigHandler(true).WithPasskeys(true).
+			h := NewConfigHandler(true).WithPasskeys(true).WithAccountSSO(tc.account).
 				WithSSOAvailability(func(context.Context) (bool, error) { return tc.enabled, tc.err })
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
@@ -34,7 +36,7 @@ func TestPublicConfigReportsSSOAvailability(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 			require.Equal(t, map[string]bool{
 				"registration_enabled": true, "passkeys_enabled": true,
-				"sso_enabled_instance": false, "sso_enabled": tc.want,
+				"account_sso_enabled": tc.account, "sso_enabled_instance": false, "sso_enabled": tc.want,
 			}, body)
 		})
 	}

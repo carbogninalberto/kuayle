@@ -1,4 +1,6 @@
-# Workspace single sign-on
+# Single sign-on
+
+Operators can also configure [instance SSO](#instance-wide-account-sign-in) for people who work in multiple workspaces.
 
 Each workspace can use OpenID Connect or SAML 2.0. Both use the same membership, account linking, session scoping, require-SSO and owner break-glass rules.
 
@@ -51,7 +53,7 @@ Identities are unique per `(workspace, issuer, subject)`. A configuration in
 workspace A therefore cannot authenticate into workspace B, and a state started
 for A is refused on B's callback.
 
-## The trust model of an SSO session
+## The trust model of a workspace SSO session
 
 A workspace owner or admin controls that workspace's IdP and can mint any
 subject, so an SSO-minted session is deliberately limited to its own workspace:
@@ -192,7 +194,39 @@ For IdP-driven onboarding and offboarding, configure [SCIM 2.0 provisioning](sel
 
 ## Instance-level configuration
 
-These variables pin one workspace's OIDC configuration to the instance. They
+### Instance-wide account sign-in
+
+Set `SSO_OIDC_SCOPE=instance` to let people sign in once for their existing
+workspaces. Only the operator can configure this provider. Workspace settings
+still control each workspace's own OIDC or SAML sign-in.
+
+1. Apply migration 222. Register `<public-origin>/api/auth/instance-sso/callback`
+   as the redirect URI at your provider. Use the same public origin as Kuayle.
+2. Set `SSO_OIDC_ISSUER`, `SSO_OIDC_CLIENT_ID` and the client secret if needed.
+   Leave `SSO_OIDC_WORKSPACE_SLUG` unset and `SSO_OIDC_REQUIRE_SSO` off.
+   Startup rejects conflicting settings. The issuer and shared-provider
+   restrictions below also apply. Allowed domains require a verified email on
+   every sign-in.
+3. Restart Kuayle and choose **Sign in with instance SSO**. The first time,
+   sign in with the existing account's password or passkey and finish the
+   provider prompt to link it. A matching email alone never links an account.
+   People with only workspace-scoped credentials need an independent account
+   credential first.
+
+Subsequent sign-ins use the linked issuer and subject. This is a full account
+session, like a password sign-in. It grants no new membership or role, and
+`SSO_OIDC_DEFAULT_ROLE` has no effect. Removing membership removes access.
+A workspace that requires its own SSO still enforces it. Switching from pinned
+workspace SSO leaves its links separate. Check the workspace's stored settings
+before removing a pin, especially if it enforced SSO.
+
+To disable account SSO, remove its environment settings and restart. Existing
+account sessions follow normal expiry and revocation rules. Rolling back migration
+222 deletes account links and pending instance sign-ins. Workspace links remain.
+
+### Pinned workspace sign-in
+
+By default (`SSO_OIDC_SCOPE=workspace`) these variables pin one workspace's OIDC configuration. They
 win over the workspace settings, and the settings page becomes read-only:
 
 ```env
