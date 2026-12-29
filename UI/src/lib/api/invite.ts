@@ -44,6 +44,7 @@ export interface AppConfig {
 	passkeys_enabled?: boolean;
 	/** Whether at least one workspace offers SSO sign-in. */
 	sso_enabled?: boolean;
+	account_sso_enabled?: boolean;
 	/** Whether the instance pins one workspace's SSO configuration. */
 	sso_enabled_instance?: boolean;
 }

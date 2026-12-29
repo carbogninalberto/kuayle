@@ -15,6 +15,7 @@ type ConfigHandler struct {
 	registrationEnabled func() bool
 	passkeysEnabled     bool
 	ssoInstanceEnabled  bool
+	accountSSO          bool
 	ssoAvailable        func(context.Context) (bool, error)
 }
 
@@ -41,6 +42,11 @@ func (h *ConfigHandler) WithSSOInstance(enabled bool) *ConfigHandler {
 	return h
 }
 
+func (h *ConfigHandler) WithAccountSSO(enabled bool) *ConfigHandler {
+	h.accountSSO = enabled
+	return h
+}
+
 func (h *ConfigHandler) WithSSOAvailability(available func(context.Context) (bool, error)) *ConfigHandler {
 	h.ssoAvailable = available
 	return h
@@ -61,6 +67,7 @@ func (h *ConfigHandler) Get(c *echo.Context) error {
 		"registration_enabled": h.registrationEnabled(),
 		"passkeys_enabled":     h.passkeysEnabled,
 		"sso_enabled_instance": h.ssoInstanceEnabled,
+		"account_sso_enabled":  h.accountSSO,
 		"sso_enabled":          ssoEnabled,
 	})
 }

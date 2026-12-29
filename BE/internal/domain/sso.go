@@ -28,7 +28,7 @@ type SSOConfig struct {
 	UpdatedAt             time.Time      `json:"updated_at" db:"updated_at"`
 }
 
-// UserIdentity links a user to an external IdP subject in one workspace.
+// UserIdentity links a user to an external IdP subject. A nil UUID denotes account OIDC.
 // Identities are unique per (workspace, issuer, subject), so the same subject
 // in another workspace is a different identity.
 type UserIdentity struct {

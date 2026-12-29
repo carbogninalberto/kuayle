@@ -52,14 +52,13 @@ export const sso = {
 			retryUnauthorized: false
 		}),
 	/** Link the IdP subject to the signed-in account, returning the IdP URL. */
-	startLink: (slug: string, redirectAfter?: string) => {
+	startLink: (slug: string | null, redirectAfter?: string) => {
 		const target = redirectAfter?.trim();
 		const query =
 			target && target.startsWith('/') && !target.startsWith('//')
 				? `?redirect_after=${encodeURIComponent(target)}`
 				: '';
-		return api.post<SSOLinkResponse>(
-			`/api/auth/sso/${encodeURIComponent(slug)}/link${query}`
-		);
+		const base = slug === null ? '/api/auth/instance-sso' : `/api/auth/sso/${encodeURIComponent(slug)}`;
+		return api.post<SSOLinkResponse>(`${base}/link${query}`);
 	}
 };

@@ -37,6 +37,7 @@
 	let registrationEnabled = $state(false);
 	let passkeysEnabled = $state(false);
 	let ssoEnabled = $state(false);
+	let accountSSO = $state(false);
 	let ssoOpen = $state(false);
 	let ssoSlug = $state(page.url.searchParams.get('workspace') ?? '');
 	let ssoBusy = $state(false);
@@ -50,6 +51,7 @@
 	// A link_required callback names the workspace whose IdP the account must
 	// link after proving its password or passkey.
 	const linkWorkspace = $derived(ssoLinkWorkspace(ssoError, page.url.searchParams.get('workspace')));
+	const linkAccount = $derived(!linkWorkspace && ssoError === 'link_required' && page.url.searchParams.get('scope') === 'instance');
 	const authInputClass =
 		'mt-1 h-auto w-full rounded-md border border-[var(--app-border)] bg-[var(--color-bg-secondary)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--app-accent)] focus-visible:border-[var(--app-accent)] focus-visible:ring-0';
 
@@ -58,6 +60,7 @@
 			const config = await getConfig();
 			registrationEnabled = config.registration_enabled === true;
 			passkeysEnabled = config.passkeys_enabled === true;
+			accountSSO = config.account_sso_enabled === true;
 			ssoEnabled = (config.sso_enabled ?? config.sso_enabled_instance) === true;
 		} catch {
 			// Public signup and optional sign-in methods require configuration.
@@ -83,7 +86,7 @@
 			}
 			// A password sign-in is the moment to offer a passkey for next time.
 			if (mode === 'login') markPasskeyPromptPending();
-			if (mode === 'login' && linkWorkspace) {
+			if (mode === 'login' && (linkWorkspace || linkAccount)) {
 				await continueWithSSOLink(linkWorkspace, user);
 				return;
 			}
@@ -146,7 +149,7 @@
 
 	async function passkeySignedIn(user: User) {
 		try {
-			if (linkWorkspace) {
+			if (linkWorkspace || linkAccount) {
 				await continueWithSSOLink(linkWorkspace, user);
 				return;
 			}
@@ -157,8 +160,8 @@
 	}
 
 	// The password or passkey sign-in just proved the account, so the link
-	// flow can bind the workspace's IdP subject to it.
-	async function continueWithSSOLink(slug: string, user: User) {
+	// flow can bind the IdP subject to it.
+	async function continueWithSSOLink(slug: string | null, user: User) {
 		authState.setUser(user);
 		try {
 			const { auth_url } = await sso.startLink(slug, next ?? undefined);
@@ -236,10 +239,16 @@
 		{#if mode === 'login'}
 			<PasskeySignInButton enabled={passkeysEnabled} disabled={loading} autofill onSignedIn={passkeySignedIn} />
 
-			{#if ssoError || ssoEnabled || ssoOpen}
+			{#if ssoError || accountSSO || ssoEnabled || ssoOpen}
 				<div class="space-y-2 rounded-md border border-[var(--app-border)] bg-[var(--color-bg-secondary)] p-3">
 					{#if ssoError}
-						<p class="text-sm text-[var(--status-error)]" role="alert">{m[ssoErrorKey(ssoError)]()}</p>
+						<p class="text-sm text-[var(--status-error)]" role="alert">{linkAccount ? m['login.sso.account_link']() : m[ssoErrorKey(ssoError)]()}</p>
+					{/if}
+					{#if accountSSO && !linkAccount}
+						<Button variant="outline" type="button" class="w-full"
+							onclick={() => (window.location.href = ssoStartUrl(null, next ?? undefined))}>
+							{m['login.sso.account']()}
+						</Button>
 					{/if}
 					{#if ssoEnabled && !ssoOpen}
 						<Button variant="plain" type="button"

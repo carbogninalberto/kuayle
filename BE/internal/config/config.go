@@ -121,10 +121,10 @@ type Config struct {
 	// Off by default: the issuer URL is workspace-admin supplied.
 	OIDCAllowPrivateNetwork bool `envconfig:"OIDC_ALLOW_PRIVATE_NETWORK" default:"false"`
 
-	// Instance-level OIDC configuration for one workspace. When set, it wins
-	// over the workspace settings and the settings page becomes read-only.
+	// Operator OIDC settings either pin one workspace or enable account sign-in.
 	// They are flat here because envconfig prefixes nested struct fields with
 	// the Go field name, which would rename the documented variables.
+	SSOInstanceScope          string `envconfig:"SSO_OIDC_SCOPE" default:"workspace"`
 	SSOInstanceWorkspaceSlug  string `envconfig:"SSO_OIDC_WORKSPACE_SLUG"`
 	SSOInstanceIssuerURL      string `envconfig:"SSO_OIDC_ISSUER"`
 	SSOInstanceClientID       string `envconfig:"SSO_OIDC_CLIENT_ID"`
@@ -173,9 +173,10 @@ type Config struct {
 	DevMachine DevMachineConfig
 }
 
-// SSOInstanceEnv is the optional instance-level OIDC configuration for one
-// workspace (SSO_OIDC_* environment variables).
+// SSOInstanceEnv is the optional instance-level OIDC configuration for a workspace
+// or the whole instance (SSO_OIDC_* environment variables).
 type SSOInstanceEnv struct {
+	AccountWide    bool
 	WorkspaceSlug  string
 	IssuerURL      string
 	ClientID       string
@@ -192,6 +193,7 @@ func (c *Config) SSOInstanceConfig() SSOInstanceEnv {
 		role = domainRoleMember
 	}
 	return SSOInstanceEnv{
+		AccountWide:    strings.TrimSpace(c.SSOInstanceScope) == "instance",
 		WorkspaceSlug:  strings.TrimSpace(c.SSOInstanceWorkspaceSlug),
 		IssuerURL:      strings.TrimSpace(c.SSOInstanceIssuerURL),
 		ClientID:       strings.TrimSpace(c.SSOInstanceClientID),
@@ -204,7 +206,7 @@ func (c *Config) SSOInstanceConfig() SSOInstanceEnv {
 
 // Configured reports whether any instance-level SSO setting is present.
 func (s SSOInstanceEnv) Configured() bool {
-	return strings.TrimSpace(s.WorkspaceSlug) != "" || strings.TrimSpace(s.IssuerURL) != "" ||
+	return s.AccountWide || strings.TrimSpace(s.WorkspaceSlug) != "" || strings.TrimSpace(s.IssuerURL) != "" ||
 		strings.TrimSpace(s.ClientID) != "" || strings.TrimSpace(s.ClientSecret) != ""
 }
 
@@ -503,11 +505,23 @@ func (cfg *Config) finalize() error {
 
 // validateInstanceSSO refuses a half-configured or unsafe instance-level SSO.
 func (c *Config) validateInstanceSSO() error {
+	switch strings.TrimSpace(c.SSOInstanceScope) {
+	case "", "workspace", "instance":
+	default:
+		return fmt.Errorf("SSO_OIDC_SCOPE must be workspace or instance")
+	}
 	sso := c.SSOInstanceConfig()
 	if !sso.Configured() {
 		return nil
 	}
-	if strings.TrimSpace(sso.WorkspaceSlug) == "" || strings.TrimSpace(sso.IssuerURL) == "" || strings.TrimSpace(sso.ClientID) == "" {
+	if sso.AccountWide {
+		if sso.WorkspaceSlug != "" || sso.RequireSSO {
+			return fmt.Errorf("unset SSO_OIDC_WORKSPACE_SLUG and SSO_OIDC_REQUIRE_SSO for instance scope")
+		}
+		if sso.IssuerURL == "" || sso.ClientID == "" {
+			return fmt.Errorf("instance scope requires SSO_OIDC_ISSUER and SSO_OIDC_CLIENT_ID")
+		}
+	} else if strings.TrimSpace(sso.WorkspaceSlug) == "" || strings.TrimSpace(sso.IssuerURL) == "" || strings.TrimSpace(sso.ClientID) == "" {
 		return fmt.Errorf("SSO_OIDC_WORKSPACE_SLUG, SSO_OIDC_ISSUER and SSO_OIDC_CLIENT_ID are required together")
 	}
 	if role := strings.TrimSpace(sso.DefaultRole); role != "" && role != domainRoleMember && role != domainRoleGuest {

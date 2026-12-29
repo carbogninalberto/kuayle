@@ -4431,6 +4431,8 @@
 	"settings.sso.failed_save": "Could not save the SSO configuration",
 	"settings.sso.failed_delete": "Could not remove the SSO configuration",
 	"settings.sso.failed_copy": "Could not copy the redirect URI",
+	"login.sso.account": "Zaloguj się przez SSO instancji",
+	"login.sso.account_link": "Zaloguj się hasłem lub kluczem dostępu, aby połączyć SSO instancji.",
 	"login.sso.button": "Sign in with SSO",
 	"login.sso.slug_label": "Workspace",
 	"login.sso.slug_placeholder": "workspace-slug",

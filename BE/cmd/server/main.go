@@ -185,6 +185,7 @@ func main() {
 		ssoRepo, userRepo, workspaceRepo, authSvc,
 		crypto.DeriveKey(cfg.JWTSecret+":sso"), cfg.FrontendURL, cfg.OIDCAllowPrivateNetwork,
 		service.InstanceSSOConfig{
+			AccountWide:    cfg.SSOInstanceConfig().AccountWide,
 			WorkspaceSlug:  cfg.SSOInstanceConfig().WorkspaceSlug,
 			IssuerURL:      cfg.SSOInstanceConfig().IssuerURL,
 			ClientID:       cfg.SSOInstanceConfig().ClientID,
@@ -253,7 +254,8 @@ func main() {
 	ssoH := handler.NewSSOHandler(ssoSvc, authH, cfg.Environment != "development" || cfg.DevMachine.AllowSameSite)
 	configH := handler.NewConfigHandler(false).WithRegistration(authSvc.PublicRegistrationEnabled).
 		WithPasskeys(passkeySvc.Enabled()).
-		WithSSOInstance(cfg.SSOInstanceConfig().Configured()).
+		WithSSOInstance(cfg.SSOInstanceConfig().Configured() && !cfg.SSOInstanceConfig().AccountWide).
+		WithAccountSSO(cfg.SSOInstanceConfig().AccountWide).
 		WithSSOAvailability(ssoSvc.SignInEnabled)
 	teamH := handler.NewTeamHandler(teamSvc)
 	issueH := handler.NewIssueHandler(issueSvc, commentSvc, userRepo, teamStatusRepo, projectRepo, cycleRepo, relationSvc)

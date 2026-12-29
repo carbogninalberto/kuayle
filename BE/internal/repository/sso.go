@@ -83,11 +83,20 @@ func (r *SSORepository) DeleteConfig(ctx context.Context, workspaceID uuid.UUID)
 	return err
 }
 
+// Only account-wide OIDC uses uuid.Nil. SQL NULL keeps it outside all
+// workspace foreign keys and workspace identity lookups.
+func ssoWorkspace(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
+}
+
 func (r *SSORepository) CreateLoginState(ctx context.Context, state *domain.SSOLoginState) error {
 	return r.db.QueryRowContext(ctx, `INSERT INTO sso_login_states
 		(state_hash, workspace_id, nonce, code_verifier_encrypted, bind_hash, redirect_after, link_user_id, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING created_at`,
-		state.StateHash, state.WorkspaceID, state.Nonce, state.CodeVerifierEncrypted,
+		state.StateHash, ssoWorkspace(state.WorkspaceID), state.Nonce, state.CodeVerifierEncrypted,
 		state.BindHash, state.RedirectAfter, state.LinkUserID, state.ExpiresAt,
 	).Scan(&state.CreatedAt)
 }
@@ -115,7 +124,7 @@ func (r *SSORepository) DeleteExpiredLoginStates(ctx context.Context) error {
 func (r *SSORepository) GetIdentity(ctx context.Context, workspaceID uuid.UUID, issuer, subject string) (*domain.UserIdentity, error) {
 	var identity domain.UserIdentity
 	err := r.db.GetContext(ctx, &identity, `SELECT * FROM user_identities
-		WHERE workspace_id = $1 AND issuer = $2 AND subject = $3`, workspaceID, issuer, subject)
+		WHERE workspace_id IS NOT DISTINCT FROM $1 AND issuer = $2 AND subject = $3`, ssoWorkspace(workspaceID), issuer, subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -284,22 +293,20 @@ func (r *SSORepository) LinkIdentity(ctx context.Context, userID, workspaceID uu
 	err := r.db.GetContext(ctx, &identity, `INSERT INTO user_identities
 		(id, user_id, workspace_id, provider, issuer, subject, email, last_login_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
-		ON CONFLICT (workspace_id, issuer, subject) DO NOTHING
+		ON CONFLICT DO NOTHING
 		RETURNING *`,
-		uuid.New(), userID, workspaceID, provider, issuer, subject, email)
+		uuid.New(), userID, ssoWorkspace(workspaceID), provider, issuer, subject, email)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The subject is already linked. Rebinding it to another account is
 		// forbidden; the same account may link it again.
-		var existing domain.UserIdentity
-		if err := r.db.GetContext(ctx, &existing, `SELECT * FROM user_identities
-			WHERE workspace_id = $1 AND issuer = $2 AND subject = $3`,
-			workspaceID, issuer, subject); err != nil {
+		existing, err := r.GetIdentity(ctx, workspaceID, issuer, subject)
+		if err != nil {
 			return nil, err
 		}
-		if existing.UserID != userID {
+		if existing == nil || existing.UserID != userID {
 			return nil, ErrSSOIdentityTaken
 		}
-		return &existing, nil
+		return existing, nil
 	}
 	if err != nil {
 		return nil, err

@@ -82,6 +82,7 @@ func ssoInvalidf(format string, args ...any) error {
 // InstanceSSOConfig is the instance-level OIDC configuration. When its
 // workspace slug matches, it wins over the workspace's database settings.
 type InstanceSSOConfig struct {
+	AccountWide    bool
 	WorkspaceSlug  string
 	IssuerURL      string
 	ClientID       string
@@ -92,7 +93,7 @@ type InstanceSSOConfig struct {
 }
 
 func (c InstanceSSOConfig) Configured() bool {
-	return strings.TrimSpace(c.WorkspaceSlug) != "" && strings.TrimSpace(c.IssuerURL) != "" && strings.TrimSpace(c.ClientID) != ""
+	return (c.AccountWide || strings.TrimSpace(c.WorkspaceSlug) != "") && strings.TrimSpace(c.IssuerURL) != "" && strings.TrimSpace(c.ClientID) != ""
 }
 
 // SSOWorkspaceLookup resolves a workspace slug and the caller's membership for
@@ -177,6 +178,9 @@ func NewSSOService(
 
 // redirectURI is the callback an administrator registers at the IdP.
 func (s *SSOService) redirectURI(slug string) string {
+	if slug == "" {
+		return s.frontendURL + "/api/auth/instance-sso/callback"
+	}
 	return s.frontendURL + "/api/auth/sso/" + url.PathEscape(slug) + "/callback"
 }
 
@@ -189,7 +193,7 @@ func (s *SSOService) workspace(ctx context.Context, slug string) (*domain.Worksp
 	if err != nil {
 		return nil, err
 	}
-	if ws == nil {
+	if ws == nil || ws.ID == uuid.Nil {
 		return nil, ErrSSONotConfigured
 	}
 	return ws, nil
@@ -200,7 +204,7 @@ func (s *SSOService) workspace(ctx context.Context, slug string) (*domain.Worksp
 // workspace does not exist. A missing workspace is not an error: the instance
 // configuration simply does not apply, so a typo cannot break every workspace.
 func (s *SSOService) instanceWorkspaceID(ctx context.Context) (uuid.UUID, error) {
-	if !s.instance.Configured() {
+	if s.instance.AccountWide || !s.instance.Configured() {
 		return uuid.Nil, nil
 	}
 	s.instanceMu.Lock()
@@ -243,7 +247,8 @@ func (s *SSOService) resolved(ctx context.Context, workspaceID uuid.UUID) (*reso
 	if err != nil {
 		return nil, err
 	}
-	if instanceID != uuid.Nil && instanceID == workspaceID {
+	accountFlow := workspaceID == uuid.Nil && s.instance.AccountWide && s.instance.Configured()
+	if accountFlow || (instanceID != uuid.Nil && instanceID == workspaceID) {
 		return &resolvedSSOConfig{
 			WorkspaceID:       workspaceID,
 			IssuerURL:         strings.TrimSpace(s.instance.IssuerURL),
@@ -492,7 +497,7 @@ func (s *SSOService) DeleteConfig(ctx context.Context, slug string) error {
 
 // SignInEnabled reports whether at least one workspace offers SSO.
 func (s *SSOService) SignInEnabled(ctx context.Context) (bool, error) {
-	if s.instance.Configured() {
+	if !s.instance.AccountWide && s.instance.Configured() {
 		info, err := s.PublicInfo(ctx, s.instance.WorkspaceSlug)
 		if err != nil && !errors.Is(err, ErrSSONotConfigured) {
 			return false, err
@@ -524,10 +529,22 @@ func (s *SSOService) PublicInfo(ctx context.Context, slug string) (*dto.SSOPubli
 	return &dto.SSOPublicInfo{Enabled: true, ProviderName: name}, nil
 }
 
-// Start begins the workspace sign-in flow and returns the IdP URL to send the
+// Only the dedicated instance routes have no slug. Workspace configuration,
+// provisioning and membership checks always require a real workspace ID.
+func (s *SSOService) flowWorkspace(ctx context.Context, slug string) (*domain.Workspace, error) {
+	if slug != "" {
+		return s.workspace(ctx, slug)
+	}
+	if !s.instance.AccountWide || !s.instance.Configured() {
+		return nil, ErrSSONotConfigured
+	}
+	return &domain.Workspace{}, nil
+}
+
+// Start begins the sign-in flow and returns the IdP URL to send the
 // browser to plus the binding value the callback cookie must carry.
 func (s *SSOService) Start(ctx context.Context, slug, redirectAfter string) (string, string, error) {
-	ws, err := s.workspace(ctx, slug)
+	ws, err := s.flowWorkspace(ctx, slug)
 	if err != nil {
 		return "", "", err
 	}
@@ -537,9 +554,15 @@ func (s *SSOService) Start(ctx context.Context, slug, redirectAfter string) (str
 // StartLink begins a sign-in flow that links the returned identity
 // to the signed-in account. Only the account's own session may request it.
 func (s *SSOService) StartLink(ctx context.Context, slug string, userID uuid.UUID, redirectAfter string) (string, string, error) {
-	ws, err := s.workspace(ctx, slug)
+	ws, err := s.flowWorkspace(ctx, slug)
 	if err != nil {
 		return "", "", err
+	}
+	if userID == uuid.Nil {
+		return "", "", ErrSSONotMember
+	}
+	if ws.ID == uuid.Nil {
+		return s.startFlow(ctx, ws, redirectAfter, &userID)
 	}
 	member, err := s.workspaces.GetMember(ctx, ws.ID, userID)
 	if err != nil {
@@ -630,7 +653,7 @@ func (s *SSOService) SAMLCallback(ctx context.Context, slug, state, encoded, bin
 }
 
 func (s *SSOService) completeCallback(ctx context.Context, slug, state, code, bindValue string, isSAML bool) (*domain.User, string, string, string, error) {
-	ws, err := s.workspace(ctx, slug)
+	ws, err := s.flowWorkspace(ctx, slug)
 	if err != nil {
 		return nil, "", "", "", err
 	}
@@ -670,6 +693,9 @@ func (s *SSOService) completeCallback(ctx context.Context, slug, state, code, bi
 	identity, err := s.repo.GetIdentity(ctx, ws.ID, claims.Issuer, claims.Subject)
 	if err != nil {
 		return nil, "", "", "", err
+	}
+	if ws.ID == uuid.Nil {
+		return s.completeAccountOIDC(ctx, config, loginState, claims, identity, email)
 	}
 	if loginState.LinkUserID != nil {
 		// The session already proved the account, so the IdP only has to
@@ -778,6 +804,48 @@ func (s *SSOService) completeCallback(ctx context.Context, slug, state, code, bi
 		return nil, "", "", "", err
 	}
 	return user, accessToken, refreshToken, loginState.RedirectAfter, nil
+}
+
+// An operator identity is an account credential. Never provision by email,
+// add a member, or mark the session as satisfying a workspace's own IdP.
+func (s *SSOService) completeAccountOIDC(ctx context.Context, config *resolvedSSOConfig, state *domain.SSOLoginState, claims *ssoClaims, identity *domain.UserIdentity, email string) (*domain.User, string, string, string, error) {
+	if strings.TrimSpace(claims.Subject) == "" {
+		return nil, "", "", "", ErrSSOTokenInvalid
+	}
+	if len(config.AllowedDomains) > 0 {
+		if email == "" || !claimIsTrue(claims.EmailVerified) {
+			return nil, "", "", "", ErrSSOEmailUnverified
+		}
+		if !domainAllowed(email, config.AllowedDomains) {
+			return nil, "", "", "", ErrSSODomainNotAllowed
+		}
+	}
+	if state.LinkUserID != nil {
+		var err error
+		identity, err = s.repo.LinkIdentity(ctx, *state.LinkUserID, uuid.Nil, domain.ProviderOIDC, claims.Issuer, claims.Subject, email)
+		if errors.Is(err, repository.ErrSSOIdentityTaken) {
+			return nil, "", "", "", ErrSSOIdentityTaken
+		}
+		if err != nil {
+			return nil, "", "", "", err
+		}
+	}
+	if identity == nil {
+		return nil, "", "", state.RedirectAfter, ErrSSOLinkRequired
+	}
+	user, err := s.users.GetByID(ctx, identity.UserID)
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	if user == nil {
+		return nil, "", "", "", ErrSSOTokenInvalid
+	}
+	access, refresh, err := s.auth.issueSession(ctx, user.ID, s.now(), nil)
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	_ = s.repo.TouchIdentity(ctx, identity.ID)
+	return user, access, refresh, state.RedirectAfter, nil
 }
 
 type ssoClaims struct {

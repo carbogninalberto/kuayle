@@ -159,6 +159,25 @@ func TestSSORepositoryPostgres(t *testing.T) {
 	_, err = repo.LinkIdentity(ctx, other.ID, workspace.ID, domain.ProviderOIDC, "https://idp.example", "subject-2", other.Email)
 	require.ErrorIs(t, err, ErrSSOIdentityTaken)
 
+	// The same issuer and subject have a separate account binding, even
+	// when a workspace already linked them to somebody else.
+	state.StateHash, state.WorkspaceID = uuid.NewString(), uuid.Nil
+	require.NoError(t, repo.CreateLoginState(ctx, state))
+	consumed, err = repo.ConsumeLoginState(ctx, state.StateHash)
+	require.NoError(t, err)
+	require.Equal(t, uuid.Nil, consumed.WorkspaceID)
+	account, err := repo.LinkIdentity(ctx, other.ID, uuid.Nil, domain.ProviderOIDC, "https://idp.example", "subject-2", other.Email)
+	require.NoError(t, err)
+	require.Equal(t, other.ID, account.UserID)
+	found, err := repo.GetIdentity(ctx, uuid.Nil, account.Issuer, account.Subject)
+	require.NoError(t, err)
+	require.Equal(t, account.ID, found.ID)
+	_, err = repo.LinkIdentity(ctx, owner.ID, uuid.Nil, domain.ProviderOIDC, account.Issuer, account.Subject, owner.Email)
+	require.ErrorIs(t, err, ErrSSOIdentityTaken)
+	hasIdentity, err = repo.HasIdentity(ctx, other.ID, workspace.ID)
+	require.NoError(t, err)
+	require.False(t, hasIdentity)
+
 	// Linking is idempotent for the same account.
 	linkedAgain, err := repo.LinkIdentity(ctx, owner.ID, workspace.ID, domain.ProviderOIDC, "https://idp.example", "subject-2", owner.Email)
 	require.NoError(t, err)

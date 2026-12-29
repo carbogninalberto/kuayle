@@ -98,6 +98,9 @@ authentication.
 | Method | Path | Access | Scope / reason |
 | --- | --- | --- | --- |
 | POST | `/api/auth/forgot-password` | public |  |
+| GET | `/api/auth/instance-sso/callback` | public |  |
+| POST | `/api/auth/instance-sso/link` | session only | Sign-in credentials (passkeys, profile, avatar) stay interactive so a leaked token cannot add or read a way to sign in. |
+| GET | `/api/auth/instance-sso/start` | public |  |
 | POST | `/api/auth/login` | public |  |
 | POST | `/api/auth/logout` | public |  |
 | GET | `/api/auth/me` | token | account:read |

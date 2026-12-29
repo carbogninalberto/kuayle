@@ -23,6 +23,7 @@ import (
 	"github.com/kuayle/kuayle-backend/internal/dto"
 	"github.com/kuayle/kuayle-backend/internal/repository"
 	kcrypto "github.com/kuayle/kuayle-backend/pkg/crypto"
+	jwtpkg "github.com/kuayle/kuayle-backend/pkg/jwt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1129,4 +1130,71 @@ func TestSSOSharedIssuerNeedsAllowedDomains(t *testing.T) {
 		IssuerURL: rig.idp.server.URL, ClientID: "test-client", DefaultRole: domain.RoleMember, Enabled: true,
 	})
 	require.NoError(t, err)
+}
+
+func TestInstanceOIDCAccountFlow(t *testing.T) {
+	ctx := context.Background()
+	r := newSSOTestRig(t)
+	_, _, err := r.service.Start(ctx, "", "")
+	require.ErrorIs(t, err, ErrSSONotConfigured)
+	r.service.instance = InstanceSSOConfig{AccountWide: true, IssuerURL: r.idp.issuer(), ClientID: "test-client", AllowedDomains: []string{"example.com"}}
+	account := &domain.User{ID: uuid.New(), Email: "person@example.com"}
+	r.users.users[account.ID] = account
+	r.repo.users[account.ID] = account
+	for _, id := range []uuid.UUID{r.workspace.ID, uuid.New()} {
+		r.repo.memberships[id.String()+"|"+account.ID.String()] = domain.RoleMember
+	}
+	start := func(link bool) (string, string) {
+		t.Helper()
+		var authURL, bind string
+		var err error
+		if link {
+			authURL, bind, err = r.service.StartLink(ctx, "", account.ID, "/acme")
+		} else {
+			authURL, bind, err = r.service.Start(ctx, "", "/acme")
+		}
+		require.NoError(t, err)
+		u, err := url.Parse(authURL)
+		require.NoError(t, err)
+		require.Equal(t, "https://app.test/api/auth/instance-sso/callback", u.Query().Get("redirect_uri"))
+		return authURL, bind
+	}
+	finish := func(link bool, mutate func(*fakeIDPCode)) error {
+		t.Helper()
+		authURL, bind := start(link)
+		user, access, refresh, redirect, err := r.service.CallbackRedirect(ctx, "", stateFromAuthURL(t, authURL), r.idp.authorize(t, authURL, mutate), bind)
+		if err == nil {
+			require.Equal(t, account.ID, user.ID)
+			require.Equal(t, "/acme", redirect)
+			require.NotEmpty(t, access)
+			require.NotEmpty(t, refresh)
+			claims, err := jwtpkg.ValidateAccessToken(access, r.service.auth.jwtSecret)
+			require.NoError(t, err)
+			require.Equal(t, account.ID, claims.UserID)
+			require.Empty(t, claims.SSOWorkspaceID)
+			require.Nil(t, r.refresh.created[len(r.refresh.created)-1].SSOWorkspaceID)
+		}
+		return err
+	}
+	// A workspace link at the very same issuer cannot authenticate the account.
+	_, err = r.repo.LinkIdentity(ctx, uuid.New(), r.workspace.ID, domain.ProviderOIDC, r.idp.issuer(), "user-1", account.Email)
+	require.NoError(t, err)
+	require.ErrorIs(t, finish(false, nil), ErrSSOLinkRequired)
+	require.Empty(t, r.refresh.created)
+	require.NoError(t, finish(true, nil))
+	require.NoError(t, finish(false, nil))
+	require.ErrorIs(t, finish(false, func(c *fakeIDPCode) { c.claims["email"] = "person@other.test" }), ErrSSODomainNotAllowed)
+	require.ErrorIs(t, finish(true, func(c *fakeIDPCode) { c.claims["email_verified"] = false }), ErrSSOEmailUnverified)
+	require.ErrorIs(t, finish(false, func(c *fakeIDPCode) { c.claims["sub"] = "" }), ErrSSOTokenInvalid)
+	authURL, bind := start(true)
+	_, _, _, err = r.service.Callback(ctx, "acme", stateFromAuthURL(t, authURL), r.idp.authorize(t, authURL, nil), bind)
+	require.ErrorIs(t, err, ErrSSOStateInvalid)
+	// A workspace state must never complete as an account sign-in.
+	authURL, bind, err = r.service.Start(ctx, "acme", "")
+	require.NoError(t, err)
+	_, _, _, err = r.service.Callback(ctx, "", stateFromAuthURL(t, authURL), r.idp.authorize(t, authURL, nil), bind)
+	require.ErrorIs(t, err, ErrSSOStateInvalid)
+	require.Empty(t, r.repo.provisioned)
+	require.Len(t, r.repo.memberships, 2)
+	require.Len(t, r.refresh.created, 2)
 }

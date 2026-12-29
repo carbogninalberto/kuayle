@@ -4431,6 +4431,8 @@
 	"settings.sso.failed_save": "Could not save the SSO configuration",
 	"settings.sso.failed_delete": "Could not remove the SSO configuration",
 	"settings.sso.failed_copy": "Could not copy the redirect URI",
+	"login.sso.account": "使用实例 SSO 登录",
+	"login.sso.account_link": "请使用密码或通行密钥登录以关联实例 SSO。",
 	"login.sso.button": "Sign in with SSO",
 	"login.sso.slug_label": "Workspace",
 	"login.sso.slug_placeholder": "workspace-slug",

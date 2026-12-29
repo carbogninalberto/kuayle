@@ -130,3 +130,29 @@ test('an SSO-scoped session explains the workspace limit and offers sign out', a
 	await page.waitForURL('**/login');
 	expect(calls).toContain('POST /api/auth/logout');
 });
+
+test('instance SSO starts without a workspace and links only after account sign-in', async ({ page }) => {
+	const calls: string[] = [];
+	await page.route('https://raw.githubusercontent.com/**', (route) => route.fulfill({ json: [] }));
+	await page.route('https://idp.example.test/**', (route) => route.fulfill({ body: 'Identity provider' }));
+	await page.route('**/api/**', async (route) => {
+		const request = route.request();
+		const path = new URL(request.url()).pathname;
+		calls.push(request.method() + ' ' + path);
+		if (path === '/api/config') return route.fulfill({ json: { account_sso_enabled: true, sso_enabled: false } });
+		if (path === '/api/auth/instance-sso/start')
+			return route.fulfill({ status: 302, headers: { location: '/login?sso_error=link_required&scope=instance' } });
+		if (path === '/api/auth/login') return route.fulfill({ json: workspaceUser });
+		if (path === '/api/auth/instance-sso/link') return route.fulfill({ json: { auth_url: idpURL } });
+		return route.fulfill({ json: [] });
+	});
+	await page.goto('/login');
+	await page.getByRole('button', { name: 'Sign in with instance SSO' }).click();
+	await expect(page.getByText('Sign in with your password or passkey to link instance SSO.')).toBeVisible();
+	expect(calls).not.toContain('POST /api/auth/instance-sso/link');
+	await page.getByLabel('Email').fill(workspaceUser.email);
+	await page.getByLabel('Password', { exact: true }).fill('test passphrase');
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await page.waitForURL('https://idp.example.test/**');
+	expect(calls.filter((call) => call.startsWith('POST'))).toEqual(['POST /api/auth/login', 'POST /api/auth/instance-sso/link']);
+});

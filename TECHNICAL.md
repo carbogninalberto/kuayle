@@ -1386,7 +1386,7 @@ unusable password and adds the workspace membership in one transaction; an
 existing account links itself from an authenticated session. An active SCIM-created
 account can bind its first verified IdP subject in the workspace that provisioned it.
 
-SSO sessions carry the `sso_ws` JWT claim and `refresh_tokens.sso_workspace_id`,
+Workspace SSO sessions carry the `sso_ws` JWT claim and `refresh_tokens.sso_workspace_id`,
 so refresh rotation keeps the minting workspace. `WorkspaceMembership` answers
 `403 SSO_REQUIRED` when the workspace requires SSO, the session was minted
 elsewhere and the member is not an owner; owners keep the break-glass password
@@ -1404,7 +1404,16 @@ is refused when any of the user's workspaces requires SSO. `WorkspaceMembership`
 repeats the check per request for PAT callers (`TokenSSOWorkspaceKey`), with no
 owner exemption, so turning require-SSO on stops older tokens.
 
-Instance-level variables: `SSO_OIDC_WORKSPACE_SLUG`, `SSO_OIDC_ISSUER`,
+With `SSO_OIDC_SCOPE=instance`, `/api/config` advertises `account_sso_enabled`.
+The operator provider uses GET `/api/auth/instance-sso/start` and `/callback`.
+POST `/api/auth/instance-sso/link` requires an account session and rejects
+workspace SSO and personal tokens. Migration 222 reserves NULL workspace IDs
+in login states and identities for this flow, represented by `uuid.Nil` in Go.
+A partial unique index binds each issuer and subject to one account. The flow
+never provisions users or memberships. Its ordinary account session remains
+subject to workspace membership and require-SSO checks.
+
+With the default workspace scope, operator settings include `SSO_OIDC_WORKSPACE_SLUG`, `SSO_OIDC_ISSUER`,
 `SSO_OIDC_CLIENT_ID`, `SSO_OIDC_CLIENT_SECRET`, `SSO_OIDC_ALLOWED_DOMAINS`,
 `SSO_OIDC_DEFAULT_ROLE`, `SSO_OIDC_REQUIRE_SSO` and `OIDC_ALLOW_PRIVATE_NETWORK`.
 They win over the database configuration for that workspace and make the settings

@@ -241,6 +241,17 @@ func runSSOStart(t *testing.T, h *SSOHandler, slug, userID string) (*httptest.Re
 	return rec, c
 }
 
+func TestInstanceSSOCallbackCookieAndRedirect(t *testing.T) {
+	h, _, _, _ := newSSOHandlerWithIdP(t)
+	e := echo.New()
+	e.GET("/api/auth/instance-sso/callback", h.Callback)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/instance-sso/callback?state=test&error=access_denied", nil))
+	require.Equal(t, "/login?sso_error=provider_error&scope=instance", rec.Header().Get("Location"))
+	require.Len(t, rec.Result().Cookies(), 1)
+	require.Equal(t, "/api/auth/instance-sso/callback", rec.Result().Cookies()[0].Path)
+}
+
 func TestSSOStartUsesOneBindCookiePerFlow(t *testing.T) {
 	h, _, _, _ := newSSOHandlerWithIdP(t)
 	firstRec, first := runSSOStart(t, h, "acme", "")
