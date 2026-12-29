@@ -18,6 +18,7 @@
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import * as HoverCard from '$lib/components/ui/hover-card';
 	import * as Popover from '$lib/components/ui/popover';
+	import { activeDependencies } from './active-dependencies';
 	import { issuesState } from './issues.state.svelte';
 	import { formatDate, formatIssueListDate, formatIssueListRelativeTime } from '$lib/utils/format';
 	import { IsMobile } from '$lib/hooks/is-mobile.svelte';
@@ -82,16 +83,16 @@
 	const priorityValues: IssuePriority[] = [0, 1, 2, 3, 4];
 	const isMobile = new IsMobile();
 	const relatedCount = $derived(issue.relation_counts?.related ?? 0);
-	const blockedByCount = $derived(issue.relation_counts?.blocked_by ?? 0);
-	const blockingCount = $derived(issue.relation_counts?.blocking ?? 0);
 	const duplicateCount = $derived(issue.relation_counts?.duplicate ?? 0);
 	const createdAtText = $derived(issue.created_at ? formatIssueListRelativeTime(issue.created_at, getLocale()) : '');
 	const createdAtTooltip = $derived(
 		createdAtText ? `${createdAtText} • ${formatDate(issue.created_at, getLocale())}` : ''
 	);
 	const relatedIssues = $derived(issue.relation_summary?.related ?? []);
-	const blockedByIssues = $derived(issue.relation_summary?.blocked_by ?? []);
-	const blockingIssues = $derived(issue.relation_summary?.blocking ?? []);
+	const blockedByIssues = $derived(activeDependencies(issue, issue.relation_summary?.blocked_by, issuesState.byId));
+	const blockedByCount = $derived(blockedByIssues.length);
+	const blockingIssues = $derived(activeDependencies(issue, issue.relation_summary?.blocking, issuesState.byId));
+	const blockingCount = $derived(blockingIssues.length);
 	const duplicateIssues = $derived(issue.relation_summary?.duplicate ?? []);
 	const relationBadges = $derived(
 		[
