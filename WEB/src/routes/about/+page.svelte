@@ -67,7 +67,7 @@
 				'Available: GitHub activity linking, status transitions and pull-request issue-link comments',
 				'Available: a workspace assistant on your own OpenAI-compatible model',
 				'Available (opt-in): Dev Machines with agent tasks, automations, workflows and issue worktrees',
-				'Available: OIDC or SAML 2.0 single sign-on and SCIM 2.0 user and group provisioning',
+				'Instance-wide OIDC sign-in, workspace OIDC or SAML 2.0, and SCIM 2.0 provisioning for users and groups',
 				'Available: a Jira importer, and GitLab, Gitea and Forgejo linking with the same status automation as GitHub',
 				'Not available: LDAP, and importers other than Jira'
 			]

@@ -25,7 +25,7 @@
 			</a>
 		</div>
 		{#if release.recent.length > 0}
-			<ol class="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+			<ol class="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
 				{#each release.recent as item (item.version)}
 					<li>
 						<a href={item.url} target="_blank" rel="noopener" class="block h-full rounded-xl border border-border bg-card/50 p-4 transition-colors hover:border-brand-400/40">
@@ -33,7 +33,7 @@
 								<span class="text-brand-200">{item.version}</span>
 								<span class="text-muted-foreground">{formatDate(item.publishedAt)}</span>
 							</p>
-							<p class="mt-2 line-clamp-3 text-sm leading-snug text-muted-foreground">{item.summary ?? 'See the release notes'}</p>
+							<p class="mt-2 line-clamp-3 wrap-anywhere text-sm leading-snug text-muted-foreground">{item.summary ?? 'See the release notes'}</p>
 						</a>
 					</li>
 				{/each}

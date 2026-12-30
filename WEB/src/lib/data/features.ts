@@ -20,7 +20,7 @@ export const features: ContentRegistry = {
 				list: [
 					'Multi-assignee support — no single-owner assumptions',
 					'Sub-issues with tree view and counter badges',
-					'Blocking/blocked, duplicate, and related issue links',
+					'Dependency badges and hover cards count a link only while both issues are open. Completing or cancelling either issue clears the warning. Issue details keep the link, and reopening restores the warning when both issues are open again.',
 					'Rich text editor with code blocks, mentions, and task lists',
 					'File attachments, image resizing and screenshots pasted into the create dialog',
 					'Local or S3-compatible upload storage'
@@ -810,11 +810,21 @@ export const features: ContentRegistry = {
 		slug: 'sso-and-scim',
 		title: 'SSO, SCIM and Passkeys — Kuayle',
 		description:
-			'OIDC and SAML 2.0 single sign-on, SCIM 2.0 user and group provisioning and passkeys, configured per workspace and included free in every self-hosted Kuayle.',
+			'Set up OIDC across workspaces or choose OIDC or SAML for each workspace. Kuayle includes SCIM provisioning and passkeys for free.',
 		heading: 'Authentication: SSO, SCIM and passkeys',
 		intro:
-			'Every Kuayle workspace includes OIDC and SAML 2.0 single sign-on, SCIM 2.0 provisioning for users and groups, and passkey sign-in. There is no paid tier or licence key. Single sign-on and SCIM are configured per workspace, so one instance can serve several workspaces with different identity providers.',
+			'People who belong to several workspaces can sign in once through an OIDC provider managed by the operator. Each workspace can still choose its own OIDC or SAML provider and require that sign-in. SSO, SCIM and passkeys are free.',
 		sections: [
+			{
+				heading: 'One sign-in across workspaces',
+				body: 'Choose Sign in with instance SSO. The first time, use your password or passkey to prove you own the Kuayle account, then finish signing in with the provider. A matching email alone cannot link an account.',
+				list: [
+					'Switch between workspaces where you already belong. Linking an account adds no memberships or roles.',
+					'Removing a membership ends access to that workspace.',
+					'A workspace that requires its own SSO still asks you to sign in through its provider.'
+				],
+				links: [{ label: 'Configure instance OIDC', href: '/self-hosting/configuration' }]
+			},
 			{
 				heading: 'OIDC or SAML 2.0 for each workspace',
 				body: 'An owner or admin configures the provider in Settings → SSO and chooses OIDC or SAML 2.0. For OIDC, the page shows the exact redirect URI to register. For SAML, Kuayle publishes metadata for the workspace and imports the identity provider’s metadata from an uploaded XML file or an HTTPS URL. The OIDC client secret is encrypted at rest and never returned by the API.',
@@ -823,11 +833,11 @@ export const features: ContentRegistry = {
 					'SAML 2.0 sign-in started by Kuayle, with signed assertions, a per-workspace entity ID and several signing certificates for key rollover',
 					'Allowed email domains; Google and Microsoft multi-tenant issuers require at least one',
 					'Provider notes for Keycloak, Microsoft Entra ID, Google and Okta in the single sign-on guide',
-					'Optional instance-level OIDC configuration through environment variables for one workspace'
+					'Operators can also pin the OIDC settings of a single workspace through environment variables'
 				]
 			},
 			{
-				heading: 'Just-in-time provisioning and account linking',
+				heading: 'Workspace provisioning and account linking',
 				body: 'The first sign-in through a workspace’s identity provider can create the account. Kuayle needs a verified email from the provider, and its domain must be allowed. The new account joins the workspace as a Member or a Guest, whichever the workspace is set to. Apart from accounts created by SCIM, an existing account is never linked by email alone.',
 				list: [
 					'Verified email required; a missing email_verified claim counts as unverified',
@@ -847,13 +857,13 @@ export const features: ContentRegistry = {
 				]
 			},
 			{
-				heading: 'Scoped to one workspace',
-				body: 'An SSO session works only in the workspace whose identity provider created it. Identities are unique per workspace, issuer and subject, so a configuration in one workspace cannot sign anyone into another. Account-level actions are refused from an SSO session and need a password or passkey sign-in.',
+				heading: 'How workspace SSO stays isolated',
+				body: 'Signing in through a workspace provider limits the session to that workspace. Kuayle stores each identity by workspace, issuer and subject. Even if two workspaces use the same provider, one administrator cannot grant access to the other workspace.',
 				list: [
 					'Separate SSO configuration, identities and Require SSO setting per workspace',
 					'Other workspaces answer 403 SSO_SESSION_SCOPED and are hidden from the workspace list',
-					'Passkey changes, profile edits, creating workspaces, accepting invites and starting updates are refused from an SSO session',
-					'Personal access tokens created from an SSO session must be limited to that workspace'
+					'Passkey changes, profile edits, creating workspaces, accepting invites and starting updates are refused from a workspace SSO session',
+					'Personal access tokens created from a workspace SSO session must be limited to that workspace'
 				]
 			},
 			{
@@ -882,7 +892,7 @@ export const features: ContentRegistry = {
 					'User verification is required on every passkey sign-in',
 					'Up to 20 passkeys per account; adding one needs a recent sign-in',
 					'Rename a passkey, or remove it to end the sessions it created',
-					'Adding or removing passkeys needs a password or passkey session, not an SSO session'
+					'A workspace SSO session cannot add or remove passkeys'
 				]
 			},
 			{
@@ -1235,12 +1245,13 @@ kuayle registry feed --team ENG --limit 3`
 				list: [
 					'KUAYLE_VERSION=cli-vX.Y.Z pins a release; KUAYLE_INSTALL_DIR chooses the directory',
 					'Shell completions for bash, zsh and fish',
-					'Checksum-verified updates with kuayle self-update'
+					'Run kuayle self-update to install the latest CLI security fixes. CLI releases are independent of server upgrades.'
 				],
 				code: [
 					{ label: 'Shell completions', text: 'kuayle completion <bash|zsh|fish>' },
 					{ label: 'Check for updates or update the binary', text: 'kuayle self-update' }
-				]
+				],
+				links: [{ label: 'CLI releases and checksums', href: 'https://github.com/carbogninalberto/kuayle/releases?q=cli-v' }]
 			},
 			{
 				heading: 'Sign in from the browser, without copying a token',
@@ -1285,9 +1296,10 @@ kuayle auth status`
 			},
 			{
 				heading: 'MCP server for coding agents',
-				body: 'Every Kuayle instance serves a Model Context Protocol server at /mcp, so Claude Code, Claude Desktop, Cursor, Codex and other MCP clients can read and update issues and wiki pages. Create a personal access token under Settings → API Tokens with only the scopes the agent needs, then open Settings → MCP server and copy the snippet for your client. Replace kuayle.example.com, acme and kuayle_pat_YOUR_TOKEN with your own instance, workspace slug and token.',
+				body: 'Every Kuayle instance serves a Model Context Protocol server at /mcp, so Claude Code, Claude Desktop, Cursor, Codex and other MCP clients can create projects and work with issues and wiki pages. Create a personal access token under Settings → API Tokens with only the scopes the agent needs, then open Settings → MCP server and copy the snippet for your client. Replace kuayle.example.com, acme and kuayle_pat_YOUR_TOKEN with your own instance, workspace slug and token.',
 				list: [
 					'Tools for workspaces, teams, statuses, projects, cycles, labels, members, issues, comments and wiki pages',
+					'Use create_project with the project:manage scope and a project name. You can also set a team and lead. Retrying the call creates another project.',
 					'Resources: kuayle://issue/{identifier} and kuayle://wiki/{team|project}/{scope_id}/{page_id}',
 					'Each call is dispatched to the HTTP API with the caller’s token: scopes, workspace role and private-team visibility all apply, and changes appear in history under the token’s user',
 					'Only personal access tokens are accepted; OAuth sign-in for MCP clients is not available yet',

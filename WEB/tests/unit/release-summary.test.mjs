@@ -11,3 +11,8 @@ test('release summaries use the first bold headline without issue keys or traili
 	assert.equal(releaseSummary(42), undefined);
 	assert.equal(releaseSummary(`**${'x'.repeat(200)}**`), undefined);
 });
+
+test('release cards show the link label without a long Markdown destination', () => {
+	const note = '> **Superseded by [v1.2.3](https://github.com/example/project/releases/tag/v1.2.3).**';
+	assert.equal(releaseSummary(note), 'Superseded by v1.2.3');
+});
