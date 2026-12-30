@@ -30,7 +30,7 @@
 			heading: `Available in ${release.version}`,
 			body: 'The current release includes the issue workflow, workspace roles, public and private teams, custom statuses, comments, sub-issues, relations, labels, issue version history, cycles, projects, saved views, analytics, wikis, notifications, public sharing, webhooks, personal access tokens, invite links, workspace transfer and GitHub integration.',
 			list: [
-				'Workspace single sign-on with OIDC or SAML 2.0, plus SCIM 2.0 user and group provisioning',
+				'Instance-wide OIDC sign-in, workspace OIDC or SAML 2.0, and SCIM 2.0 provisioning for users and groups',
 				'Private teams with membership-based access (v0.1.19)',
 				'Issue title and description version history (v0.1.22)',
 				'Cycle and project pages with the full issue list, list/board layouts and an issue picker (v0.1.23)',

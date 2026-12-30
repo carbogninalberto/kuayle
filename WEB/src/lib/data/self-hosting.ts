@@ -134,6 +134,20 @@ export const selfHosting: ContentRegistry = {
 				]
 			},
 			{
+				heading: 'Instance-wide OIDC sign-in',
+				body: 'To let people sign in once across their existing workspaces, register /api/auth/instance-sso/callback on your public Kuayle origin with your provider. Set the following options in the deployment environment and recreate the backend container.',
+				list: [
+					'Set SSO_OIDC_SCOPE=instance, SSO_OIDC_ISSUER and SSO_OIDC_CLIENT_ID. Provide the client secret if the provider requires one.',
+					'Leave SSO_OIDC_WORKSPACE_SLUG unset and SSO_OIDC_REQUIRE_SSO off. Kuayle rejects conflicting settings at startup.',
+					'For shared providers, set SSO_OIDC_ALLOWED_DOMAINS. Kuayle checks the verified email domain at each sign-in.',
+					'The default scope is workspace. Before switching from a pinned workspace, review its stored provider and Require SSO settings.'
+				],
+				links: [
+					{ label: 'How account linking works', href: '/features/sso-and-scim' },
+					{ label: 'Operator setup guide', href: 'https://github.com/carbogninalberto/kuayle/blob/main/docs/sso.md#instance-wide-account-sign-in' }
+				]
+			},
+			{
 				heading: 'Optional: shared GitHub App',
 				body: 'By default each workspace creates its own GitHub App through the manifest flow. Deployments that prefer one preconfigured App can set the GITHUB_APP_* variables; workspaces then only install that App on their account or organization.',
 				list: [
