@@ -278,7 +278,7 @@ func (r *DockerRuntime) dockerDiskUsage(ctx context.Context, machine *domain.Dev
 		if !ownedByMachine(inspection.Container.Config.Labels, machine.ID) {
 			return 0, fmt.Errorf("existing docker usage helper is not managed by Kuayle")
 		}
-		if _, err := r.client.ContainerRemove(ctx, inspection.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+		if _, err := r.client.ContainerRemove(ctx, inspection.Container.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !errdefs.IsNotFound(err) {
 			return 0, err
 		}
 	} else if !errdefs.IsNotFound(err) {
@@ -301,7 +301,7 @@ func (r *DockerRuntime) dockerDiskUsage(ctx context.Context, machine *domain.Dev
 		return 0, err
 	}
 	defer func() {
-		_, _ = r.client.ContainerRemove(context.Background(), response.ID, client.ContainerRemoveOptions{Force: true})
+		_, _ = r.client.ContainerRemove(context.Background(), response.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 	}()
 	if _, err := r.client.ContainerStart(ctx, response.ID, client.ContainerStartOptions{}); err != nil {
 		return 0, err

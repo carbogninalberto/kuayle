@@ -1,6 +1,11 @@
 package machine
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kuayle/kuayle-backend/internal/domain"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,4 +116,38 @@ func TestParseDiskUsageKiB(t *testing.T) {
 		_, err = parseDiskUsageKiB(invalid)
 		require.Error(t, err, invalid)
 	}
+}
+
+// The daemon image declares volumes in addition to the named machine disk.
+// A failed start must clean up those anonymous volumes just like a stale helper.
+func TestDockerDiskUsageRemovesAnonymousHelperVolumes(t *testing.T) {
+	machine := dockerTestMachine()
+	var removed []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/json"):
+			labels := machineLabels(machine)
+			labels["com.kuayle.service"] = "docker-du"
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "stale", "Config": map[string]any{"Labels": labels}})
+		case r.Method == http.MethodDelete:
+			if r.URL.Query().Get("v") == "1" {
+				removed = append(removed, path.Base(r.URL.Path))
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/containers/create"):
+			_, _ = w.Write([]byte(`{"Id":"fresh"}`))
+		case strings.HasSuffix(r.URL.Path, "/fresh/start"):
+			http.Error(w, "helper start failed", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	docker, err := client.New(client.WithHost(server.URL), client.WithAPIVersion("1.52"))
+	require.NoError(t, err)
+	defer docker.Close()
+	_, err = (&DockerRuntime{client: docker}).dockerDiskUsage(context.Background(), machine, "daemon:fixture")
+	server.Close()
+	require.ErrorContains(t, err, "helper start failed")
+	require.Equal(t, []string{"stale", "fresh"}, removed)
 }
